@@ -3,7 +3,7 @@ use iced::{
     widget::{column, container, row, rule, text, tooltip},
 };
 
-pub(super) fn badge<'a, Message: 'a>(
+pub(crate) fn badge<'a, Message: 'a>(
     label: impl text::IntoFragment<'a>,
     positive: bool,
 ) -> Element<'a, Message> {
@@ -15,13 +15,13 @@ pub(super) fn badge<'a, Message: 'a>(
     colored_badge(label, background, Color::WHITE)
 }
 
-pub(super) fn warning_badge<'a, Message: 'a>(
+pub(crate) fn warning_badge<'a, Message: 'a>(
     label: impl text::IntoFragment<'a>,
 ) -> Element<'a, Message> {
     colored_badge(label, color!(0xF2C94C), color!(0x241A00))
 }
 
-pub(super) fn neutral_badge<'a, Message: 'a>(
+pub(crate) fn neutral_badge<'a, Message: 'a>(
     label: impl text::IntoFragment<'a>,
 ) -> Element<'a, Message> {
     colored_badge(label, color!(0x656B74), Color::WHITE)
@@ -52,26 +52,41 @@ pub(super) fn error_badge<'a, Message: 'a>(
     .into()
 }
 
-pub(super) fn checking<'a, Message: 'a>() -> Element<'a, Message> {
+pub(crate) fn checking<'a, Message: 'a>() -> Element<'a, Message> {
     row![crate::loading::spinner(), text("Checking")]
         .align_y(Alignment::Center)
         .spacing(8)
         .into()
 }
 
-pub(super) fn table<'a, Message: 'a>(
+pub(crate) fn table<'a, Message: 'a>(
     title: &'static str,
     target: Option<String>,
     checks: impl IntoIterator<Item = (&'a str, Option<Element<'a, Message>>)>,
 ) -> Option<Element<'a, Message>> {
-    const CHECK_WIDTH: f32 = 160.0;
+    table_cells(
+        title,
+        target,
+        160.0,
+        checks
+            .into_iter()
+            .map(|(label, result)| (text(label).into(), result)),
+    )
+}
+
+pub(crate) fn table_cells<'a, Message: 'a>(
+    title: impl text::IntoFragment<'a>,
+    target: Option<String>,
+    check_width: f32,
+    checks: impl IntoIterator<Item = (Element<'a, Message>, Option<Element<'a, Message>>)>,
+) -> Option<Element<'a, Message>> {
     let mut rows = checks
         .into_iter()
         .filter_map(|(label, result)| {
             Some(
                 container(
                     row![
-                        text(label).width(CHECK_WIDTH),
+                        container(label).width(check_width),
                         container(result?).width(Length::Fill)
                     ]
                     .spacing(12),
@@ -88,7 +103,7 @@ pub(super) fn table<'a, Message: 'a>(
         column![
             text(title).size(24),
             target.map(|target| text(target).size(14)),
-            container(row![text("Check").width(CHECK_WIDTH), text("Result")].spacing(12))
+            container(row![text("Check").width(check_width), text("Result")].spacing(12))
                 .padding([0, 12]),
             rule::horizontal(1),
             column(rows).spacing(6),

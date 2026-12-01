@@ -11,8 +11,9 @@ use iced::{
 
 use crate::action::Action;
 use crate::{
-    Module, analyse_connection, device_scan, dns_cache, encoder, mailbox_scanner, network_scanner,
-    nut, path_length_checker, search, spelling_alphabet, wake_on_lan,
+    Module, analyse_connection, device_scan, dns_cache, email_autoconfiguration, encoder,
+    mailbox_scanner, network_scanner, nut, path_length_checker, search, spelling_alphabet,
+    wake_on_lan,
 };
 #[cfg(windows)]
 use crate::{quick_install, quick_tools};
@@ -34,6 +35,7 @@ pub enum TabMessage {
     Encoder(encoder::Message),
     SpellingAlphabet(spelling_alphabet::Message),
     AnalyseConnection(analyse_connection::Message),
+    EmailAutoconfiguration(email_autoconfiguration::Message),
     DnsCache(dns_cache::Message),
     PathLengthChecker(path_length_checker::Message),
     Nut(nut::Message),
@@ -72,6 +74,10 @@ impl TabManager {
                     return Task::none();
                 };
                 let action = match module {
+                    Module::EmailAutoconfiguration(state) => {
+                        state.cancel();
+                        Action::Close
+                    }
                     Module::MailboxScanner(state) => state.close().map(TabMessage::MailboxScanner),
                     Module::PathLengthChecker(state) => {
                         state.close().map(TabMessage::PathLengthChecker)
@@ -207,6 +213,13 @@ impl TabManager {
                 .subscription()
                 .with(self.selected_tab)
                 .map(|(index, message)| Message::Tab(index, TabMessage::AnalyseConnection(message)))
+        } else if let Module::EmailAutoconfiguration(state) = &self.tabs[&self.selected_tab] {
+            state
+                .subscription()
+                .with(self.selected_tab)
+                .map(|(index, message)| {
+                    Message::Tab(index, TabMessage::EmailAutoconfiguration(message))
+                })
         } else {
             Subscription::none()
         };
@@ -262,6 +275,11 @@ impl TabManager {
             matches!(module, Module::MailboxScanner(state) if state.has_scan()).then_some(index)
         });
         let Some(index) = next else {
+            for module in self.tabs.values_mut() {
+                if let Module::EmailAutoconfiguration(state) = module {
+                    state.cancel();
+                }
+            }
             return iced::exit();
         };
         self.select_tab(index);
@@ -298,6 +316,14 @@ impl TabManager {
             (Module::AnalyseConnection(state), TabMessage::AnalyseConnection(message)) => {
                 Action::Task(state.update(message).map(TabMessage::AnalyseConnection))
             }
+            (
+                Module::EmailAutoconfiguration(state),
+                TabMessage::EmailAutoconfiguration(message),
+            ) => Action::Task(
+                state
+                    .update(message)
+                    .map(TabMessage::EmailAutoconfiguration),
+            ),
             (Module::DnsCache(state), TabMessage::DnsCache(message)) => {
                 Action::Task(state.update(message).map(TabMessage::DnsCache))
             }
@@ -425,6 +451,7 @@ impl Module {
             Self::Encoder(state) => state.title(),
             Self::SpellingAlphabet(_) => spelling_alphabet::State::TITLE,
             Self::AnalyseConnection(_) => analyse_connection::State::TITLE,
+            Self::EmailAutoconfiguration(_) => email_autoconfiguration::State::TITLE,
             Self::DnsCache(_) => dns_cache::State::TITLE,
             Self::PathLengthChecker(_) => path_length_checker::PathLengthChecker::TITLE,
             Self::Nut(_) => nut::Nut::TITLE,
@@ -447,6 +474,9 @@ impl Module {
             Self::Encoder(state) => state.view().map(TabMessage::Encoder),
             Self::SpellingAlphabet(state) => state.view().map(TabMessage::SpellingAlphabet),
             Self::AnalyseConnection(state) => state.view().map(TabMessage::AnalyseConnection),
+            Self::EmailAutoconfiguration(state) => {
+                state.view().map(TabMessage::EmailAutoconfiguration)
+            }
             Self::DnsCache(state) => state.view().map(TabMessage::DnsCache),
             Self::PathLengthChecker(state) => state.view().map(TabMessage::PathLengthChecker),
             Self::Nut(state) => state.view().map(TabMessage::Nut),

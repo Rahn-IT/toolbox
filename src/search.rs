@@ -5,7 +5,7 @@ use iced::{
 };
 
 use crate::{
-    OpenedModule, analyse_connection, device_scan, dns_cache,
+    OpenedModule, analyse_connection, device_scan, dns_cache, email_autoconfiguration,
     encoder::{Encoder, Encoding},
     mailbox_scanner, network_scanner, nut, path_length_checker, spelling_alphabet, wake_on_lan,
 };
@@ -74,6 +74,22 @@ const TOOLS: &[Tool] = &[
         spelling_alphabet::State::new,
     )
     .keywords(&["phonetic", "nato", "buchstabieralphabet"]),
+    Tool::new(
+        email_autoconfiguration::State::TITLE,
+        email_autoconfiguration::State::new,
+    )
+    .keywords(&[
+        "email",
+        "autoconfig",
+        "autodiscover",
+        "srv",
+        "smtp",
+        "imap",
+        "pop3",
+        "caldav",
+        "carddav",
+        "activesync",
+    ]),
     Tool::new(
         analyse_connection::State::TITLE,
         analyse_connection::State::new,
@@ -260,7 +276,7 @@ impl State {
                             text("Admin Required")
                                 .size(13)
                                 .style(|theme: &Theme| text::Style {
-                                    color: Some(theme.extended_palette().danger.base.color),
+                                    color: Some(theme.palette().text),
                                 }),
                         );
             }

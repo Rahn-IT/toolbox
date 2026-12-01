@@ -1,0 +1,47 @@
+project: Toolbox
+description: Email autoconfiguration discovery module with explicit credential approval and TCP reachability
+repo: Rahn-IT/toolbox
+default_branch: master
+milestone: none
+tracking: local
+phase_status: All four phases implemented; live domain testing pending
+handoff:
+  dir: .claude/map/email-autoconfiguration
+  prefix: SESSION_HANDOFF
+workspace:
+  - name: toolbox
+    path: .
+    role: Single Rust iced desktop binary; no workspace split planned
+checklist:
+  quick:
+    - cargo fmt --check
+    - cargo check --locked
+  verify:
+    - cargo test --locked email_autoconfiguration
+    - cargo test --locked
+  lint:
+    - cargo clippy --locked --all-targets
+key_files:
+  - AGENTS.md
+  - Cargo.toml
+  - src/main.rs
+  - src/search.rs
+  - src/tab_manager.rs
+  - src/dns.rs
+  - src/analyse_connection.rs
+  - src/analyse_connection/check_view.rs
+  - src/analyse_connection/certificate_overlay.rs
+  - src/analyse_connection/port_connectivity.rs
+  - .claude/map/email-autoconfiguration/MAP_PLAN.md
+  - .claude/map/email-autoconfiguration/MAP_PHASE_1.md
+guides:
+  - C:/Users/Luca/.codex/guides/RUST_STYLE.md
+  - C:/Users/Luca/.codex/guides/OPAQUE.md
+  - C:/Users/Luca/.codex/skills/iced/SKILL.md
+workflow:
+  - Track phases locally; user declined GitHub tracking.
+  - Commit unrelated existing changes before implementation when present; initial tree was clean.
+  - User approved roxmltree or quick-xml; plan selects roxmltree 0.20.
+  - No credential request without exact-request approval from the module overlay.
+  - No README changes or unrelated refactors.
+  - Preserve single executable distribution and Rust implementation.

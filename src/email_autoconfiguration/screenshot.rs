@@ -1,0 +1,155 @@
+use super::{State, discovery, http, input, report};
+
+impl State {
+    pub(crate) fn screenshot_checking_fixture() -> Self {
+        let mut state = Self::default();
+        state.input = "alice@example.com".into();
+        let target = input::Target::parse(&state.input).expect("valid fixture email");
+        state.report = Some(discovery::initial_report(&target));
+        state.target = Some(target);
+        state.running = true;
+        state
+    }
+
+    pub(crate) fn screenshot_missing_password_fixture() -> Self {
+        let mut state = Self::screenshot_fixture(false);
+        if let Some(report) = &mut state.report {
+            report.candidates.clear();
+            report.sources.retain(|source| source.id == 2);
+        }
+        state
+    }
+
+    pub(crate) fn screenshot_fixture(approval: bool) -> Self {
+        let target = input::Target::parse("alice@example.com").expect("valid fixture email");
+        let location = "https://autodiscover.example.com/autodiscover/autodiscover.xml";
+        let mut state = Self::default();
+        state.input = "alice@example.com".into();
+        state.target = Some(target);
+        state.report = Some(report::Report {
+            sources: vec![
+                report::Source {
+                    id: 1,
+                    name: "DNS SRV".into(),
+                    location: "_imaps._tcp.example.com".into(),
+                    kind: report::Kind::Srv,
+                    status: report::Status::Found,
+                    details: vec!["Resolver 192.0.2.1:53; SRV 0 10 993 mail.example.com.".into()],
+                    redirects: vec![],
+                },
+                report::Source {
+                    id: 2,
+                    name: "Autodiscover (Outlook POX)".into(),
+                    location: location.into(),
+                    kind: report::Kind::Autodiscover,
+                    status: report::Status::NeedsPassword,
+                    details: vec!["HTTP 401; Basic authentication required".into()],
+                    redirects: vec![],
+                },
+                report::Source {
+                    id: 3,
+                    name: "Thunderbird Autoconfig".into(),
+                    location: "https://autoconfig.example.com/mail/config-v1.1.xml".into(),
+                    kind: report::Kind::Autoconfig,
+                    status: report::Status::Found,
+                    details: vec![
+                        "Alternate settings retained even when another source takes precedence"
+                            .into(),
+                    ],
+                    redirects: vec![],
+                },
+                report::Source {
+                    id: 4,
+                    name: "Autodiscover (MobileSync)".into(),
+                    location: location.into(),
+                    kind: report::Kind::Autodiscover,
+                    status: report::Status::Failed("MobileSync unavailable".into()),
+                    details: vec![],
+                    redirects: vec![],
+                },
+                report::Source {
+                    id: 5,
+                    name: "Autodiscover HTTP redirect".into(),
+                    location: "http://autodiscover.example.com/autodiscover/autodiscover.xml"
+                        .into(),
+                    kind: report::Kind::Autodiscover,
+                    status: report::Status::Failed("HTTP unavailable".into()),
+                    details: vec![],
+                    redirects: vec![],
+                },
+            ],
+            ..Default::default()
+        });
+        for (index, service, host, port, source) in [
+            (1, report::Service::Imap, "mail.example.com", 993, 1),
+            (2, report::Service::Imap, "imap.example.com", 143, 3),
+            (3, report::Service::Smtp, "smtp.example.com", 587, 3),
+            (4, report::Service::CalDav, "calendar.example.com", 443, 3),
+        ] {
+            let mut candidate = report::Candidate::new(service);
+            candidate.id = index;
+            candidate.source = source;
+            candidate.endpoint = report::Endpoint::host(host, port).ok();
+            candidate.socket_types.push(
+                if port == 993 {
+                    "SSL"
+                } else if port == 587 {
+                    "STARTTLS"
+                } else {
+                    "Plaintext"
+                }
+                .into(),
+            );
+            candidate.username = Some("alice@example.com".into());
+            if source == 1 {
+                candidate.priority = Some(0);
+                candidate.weight = Some(10);
+            }
+            state
+                .report
+                .as_mut()
+                .expect("fixture report")
+                .candidates
+                .push(candidate);
+        }
+        state.report.as_mut().expect("fixture report").sockets = vec![
+            report::Probe {
+                address: "192.0.2.20:993".parse().expect("fixture socket"),
+                hosts: vec!["mail.example.com".into()],
+                outcome: report::Outcome::Connected,
+            },
+            report::Probe {
+                address: "[2001:db8::20]:993".parse().expect("fixture socket"),
+                hosts: vec!["mail.example.com".into()],
+                outcome: report::Outcome::Refused,
+            },
+            report::Probe {
+                address: "192.0.2.21:143".parse().expect("fixture socket"),
+                hosts: vec!["imap.example.com".into()],
+                outcome: report::Outcome::Connected,
+            },
+            report::Probe {
+                address: "192.0.2.22:587".parse().expect("fixture socket"),
+                hosts: vec!["smtp.example.com".into()],
+                outcome: report::Outcome::Refused,
+            },
+        ];
+        state.pending.push(discovery::Pending {
+            id: 32,
+            source: 2,
+            request: http::Request::new(
+                reqwest::Url::parse(location).expect("fixture URL"),
+                reqwest::Method::POST,
+                Some("<Autodiscover/>".into()),
+            )
+            .expect("fixture request"),
+            kind: discovery::Kind::Autodiscover { mobile: false },
+            mailbox: Some("alice@example.com".into()),
+            redirects: vec![],
+        });
+        if approval {
+            let _ = state.update(super::Message::ShowApproval(32));
+        }
+        state
+    }
+}

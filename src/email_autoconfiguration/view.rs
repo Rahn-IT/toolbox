@@ -1,0 +1,545 @@
+use iced::{
+    Alignment, Element, Length,
+    widget::{button, column, container, row, scrollable, stack, text, text_input},
+};
+
+use super::{Message, State, report};
+use crate::analyse_connection::check_view;
+
+impl State {
+    pub fn view(&self) -> Element<'_, Message> {
+        let editable = !self.running && self.authenticating.is_none() && self.dialog.is_none();
+        let submit = (editable && !self.input.trim().is_empty()).then_some(Message::Discover);
+        let form = column![
+            column![
+                text("Domain or email address"),
+                text_input("example.com or alice@example.com", &self.input)
+                    .id(super::INPUT_ID)
+                    .on_input_maybe(editable.then_some(Message::InputEdited))
+                    .on_submit_maybe(submit.clone())
+                    .padding([12, 16])
+                    .style(crate::rounded_input_style),
+            ]
+            .spacing(6),
+            (!self.input.trim().is_empty()).then(|| column![
+                column![
+                    text("Password"),
+                    text_input("Password", self.secret.as_str())
+                        .secure(true)
+                        .on_input_maybe(self.dialog.is_none().then_some(Message::PasswordEdited))
+                        .padding([12, 16])
+                        .style(crate::rounded_input_style),
+                ]
+                .spacing(6),
+                (!self.secret.as_str().is_empty()).then(|| column![
+                    text("Username"),
+                    text_input("Username", self.username_value())
+                        .on_input_maybe(editable.then_some(Message::UsernameEdited))
+                        .padding([12, 16])
+                        .style(crate::rounded_input_style),
+                ]
+                .spacing(6)),
+            ]
+            .spacing(16)),
+            row![
+                button("Discover").on_press_maybe(submit),
+                (self.running || self.authenticating.is_some())
+                    .then(|| button("Cancel").on_press(Message::Cancel)),
+            ]
+            .spacing(12),
+            self.error.as_ref().map(text),
+        ]
+        .spacing(16);
+        let mut content = column![
+            container(container(form).width(Length::Fill).max_width(680)).center_x(Length::Fill),
+        ]
+        .spacing(24);
+        if let Some(report) = &self.report {
+            for warning in &report.incomplete {
+                content = content.push(check_view::warning_badge(warning));
+            }
+            for (method, title) in [
+                "DNS SRV",
+                "DNS TXT",
+                "Autoconfig XML",
+                "Thunderbird ISPDB",
+                "Autodiscover XML",
+                "CalDAV / CardDAV",
+                "Common hostnames",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut checks = Vec::new();
+                if method == 4 {
+                    let mut endpoints =
+                        std::collections::BTreeMap::<String, Vec<&report::Source>>::new();
+                    for source in report.sources.iter().filter(|source| {
+                        source.kind == report::Kind::Autodiscover
+                            && source.status != report::Status::Absent
+                    }) {
+                        endpoints
+                            .entry(autodiscover_endpoint(source))
+                            .or_default()
+                            .push(source);
+                    }
+                    for (endpoint, sources) in endpoints {
+                        let hostname = reqwest::Url::parse(&endpoint)
+                            .ok()
+                            .and_then(|url| url.host_str().map(str::to_owned))
+                            .unwrap_or_else(|| endpoint.clone());
+                        let mut checks = Vec::new();
+                        checks.push((
+                            check_cell("Autodiscover", None),
+                            Some(self.autodiscover_view(&sources, endpoint)),
+                        ));
+                        for source in sources {
+                            for candidate in report
+                                .candidates
+                                .iter()
+                                .filter(|candidate| candidate.source == source.id)
+                            {
+                                checks.push((
+                                    check_cell(
+                                        candidate_label(candidate, source),
+                                        transport_label(candidate, source),
+                                    ),
+                                    self.candidate_view(candidate, report),
+                                ));
+                            }
+                        }
+                        if let Some(table) = check_view::table_cells(
+                            format!("Autodiscover XML ({hostname})"),
+                            None,
+                            240.0,
+                            checks,
+                        ) {
+                            content = content.push(table);
+                        }
+                    }
+                    continue;
+                }
+                for source in report.sources.iter().filter(|source| {
+                    discovery_method(source) == method && source.status != report::Status::Absent
+                }) {
+                    let candidates: Vec<_> = report
+                        .candidates
+                        .iter()
+                        .filter(|candidate| candidate.source == source.id)
+                        .collect();
+                    let source_row = candidates.is_empty()
+                        || matches!(
+                            source.kind,
+                            report::Kind::Autoconfig
+                                | report::Kind::IspDb
+                                | report::Kind::Autodiscover
+                        );
+                    if source_row {
+                        checks.push((
+                            check_cell(source_label(source), srv_tls(source).then_some("TLS")),
+                            Some(self.source_view(source)),
+                        ));
+                    }
+                    for candidate in candidates {
+                        checks.push((
+                            check_cell(
+                                candidate_label(candidate, source),
+                                transport_label(candidate, source),
+                            ),
+                            self.candidate_view(candidate, report),
+                        ));
+                    }
+                }
+                if let Some(table) = check_view::table_cells(title, None, 240.0, checks) {
+                    content = content.push(table);
+                }
+            }
+        }
+        let base =
+            scrollable(container(content).width(Length::Fill).padding(24)).height(Length::Fill);
+        match &self.dialog {
+            Some(dialog) => stack![base, dialog.view(&self.secret)].into(),
+            None => base.into(),
+        }
+    }
+
+    fn autodiscover_view(
+        &self,
+        sources: &[&report::Source],
+        endpoint: String,
+    ) -> Element<'_, Message> {
+        let pending = self
+            .pending
+            .iter()
+            .find(|pending| sources.iter().any(|source| source.id == pending.source));
+        let status = if sources.iter().any(|source| {
+            source.status == report::Status::Checking
+                || self.authenticating_source == Some(source.id)
+        }) {
+            report::Status::Checking
+        } else if pending.is_some() {
+            if self.secret.as_str().is_empty() {
+                report::Status::NeedsPassword
+            } else {
+                report::Status::AwaitingApproval
+            }
+        } else if sources
+            .iter()
+            .any(|source| source.status == report::Status::Found)
+        {
+            report::Status::Found
+        } else {
+            sources
+                .iter()
+                .max_by_key(|source| source.id)
+                .map(|source| source.status.clone())
+                .unwrap_or(report::Status::Absent)
+        };
+        let mut content = row![text(endpoint).width(Length::Fill), status_badge(&status)]
+            .spacing(12)
+            .align_y(Alignment::Center);
+        if let Some(pending) = pending {
+            content = content.push(
+                button("Send credentials…").on_press_maybe(
+                    (!self.running
+                        && self.dialog.is_none()
+                        && self.authenticating.is_none()
+                        && self.approvals < 32)
+                        .then_some(Message::ShowApproval(pending.id)),
+                ),
+            );
+        }
+        content.into()
+    }
+
+    fn source_view<'a>(&'a self, source: &'a report::Source) -> Element<'a, Message> {
+        let pending = self
+            .pending
+            .iter()
+            .find(|pending| pending.source == source.id);
+        let status = if self.authenticating_source == Some(source.id) {
+            report::Status::Checking
+        } else if pending.is_some() {
+            if self.secret.as_str().is_empty() {
+                report::Status::NeedsPassword
+            } else {
+                report::Status::AwaitingApproval
+            }
+        } else {
+            source.status.clone()
+        };
+        let badge = status_badge(&status);
+        let location = if source.kind == report::Kind::Srv {
+            source
+                .details
+                .iter()
+                .find(|detail| detail.contains("path="))
+                .map(String::as_str)
+                .unwrap_or("")
+        } else {
+            &source.location
+        };
+        if source.kind == report::Kind::Srv && location.is_empty() {
+            return badge;
+        }
+        let mut content = row![text(location).width(Length::Fill), badge]
+            .spacing(12)
+            .align_y(Alignment::Center);
+        if let Some(pending) = pending {
+            content = content.push(
+                button("Send credentials…").on_press_maybe(
+                    (!self.running
+                        && self.dialog.is_none()
+                        && self.authenticating.is_none()
+                        && self.approvals < 32)
+                        .then_some(Message::ShowApproval(pending.id)),
+                ),
+            );
+        }
+        content.into()
+    }
+
+    fn candidate_view<'a>(
+        &'a self,
+        candidate: &'a report::Candidate,
+        report: &'a report::Report,
+    ) -> Option<Element<'a, Message>> {
+        let endpoint = candidate.endpoint.as_ref()?.to_string();
+        let autodiscover = report.sources.iter().any(|source| {
+            source.id == candidate.source && source.kind == report::Kind::Autodiscover
+        });
+        let mut settings = if autodiscover {
+            Vec::new()
+        } else {
+            candidate.socket_types.clone()
+        };
+        if candidate
+            .endpoint
+            .as_ref()
+            .and_then(report::Endpoint::address_url)
+            .is_some_and(|url| url.scheme() == "http")
+        {
+            settings.push("HTTP".into());
+        }
+        if let Some(username) = &candidate.username
+            && !autodiscover
+        {
+            settings.push(username.clone());
+        }
+        if let Some(priority) = candidate.priority {
+            settings.push(format!("P{priority} W{}", candidate.weight.unwrap_or(0)));
+        }
+        let probes: Vec<_> = report
+            .sockets
+            .iter()
+            .filter(|probe| {
+                candidate.endpoint.as_ref().is_some_and(|endpoint| {
+                    probe.address.port() == endpoint.port()
+                        && probe.hosts.iter().any(|host| host == endpoint.hostname())
+                })
+            })
+            .collect();
+        let connected = probes
+            .iter()
+            .filter(|probe| probe.outcome == report::Outcome::Connected)
+            .count();
+        if probes.is_empty()
+            && !self.running
+            && self.authenticating_source != Some(candidate.source)
+        {
+            return None;
+        }
+        let status = if probes.is_empty() {
+            check_view::checking()
+        } else if connected > 0 {
+            check_view::badge("Port Reachable", true)
+        } else {
+            check_view::badge("No Connection", false)
+        };
+        let summary = settings.join(" · ");
+        let summary = if summary.chars().count() > 100 {
+            format!("{}…", summary.chars().take(100).collect::<String>())
+        } else {
+            summary
+        };
+        let content = row![
+            text(endpoint).width(Length::FillPortion(2)),
+            text(summary).size(14).width(Length::FillPortion(2)),
+            status,
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        Some(content.into())
+    }
+}
+
+fn status_badge(status: &report::Status) -> Element<'static, Message> {
+    match status {
+        report::Status::Checking => check_view::checking(),
+        report::Status::Found => check_view::badge(status.to_string(), true),
+        report::Status::Failed(_) => check_view::badge("Failed", false),
+        report::Status::Malformed(_) => check_view::badge("Malformed", false),
+        report::Status::CredentialsRejected => check_view::badge(status.to_string(), false),
+        report::Status::NeedsPassword | report::Status::AwaitingApproval => {
+            check_view::warning_badge(status.to_string())
+        }
+        report::Status::Limited(_) => check_view::warning_badge("Incomplete"),
+        report::Status::UnsupportedAuth(_) => {
+            check_view::neutral_badge("Unsupported authentication")
+        }
+        _ => check_view::neutral_badge(status.to_string()),
+    }
+}
+
+fn autodiscover_endpoint(source: &report::Source) -> String {
+    let destination = source
+        .redirects
+        .iter()
+        .rev()
+        .map(|redirect| redirect.to.as_str())
+        .find(|destination| reqwest::Url::parse(destination).is_ok())
+        .unwrap_or(&source.location);
+    match reqwest::Url::parse(destination) {
+        Ok(mut url) => {
+            let _ = url.set_scheme("https");
+            url.set_fragment(None);
+            url.to_string()
+        }
+        Err(_) => destination.to_owned(),
+    }
+}
+
+fn discovery_method(source: &report::Source) -> usize {
+    match source.kind {
+        report::Kind::Srv if source.name.contains("TXT") => 1,
+        report::Kind::Srv => 0,
+        report::Kind::Autoconfig => 2,
+        report::Kind::IspDb => 3,
+        report::Kind::Autodiscover => 4,
+        report::Kind::Dav => 5,
+        report::Kind::Guess => 6,
+    }
+}
+
+fn source_label(source: &report::Source) -> &str {
+    match source.kind {
+        report::Kind::Srv => match source.location.split('.').next().unwrap_or_default() {
+            "_submission" => "SMTP",
+            "_submissions" => "SMTPS",
+            "_imap" => "IMAP",
+            "_imaps" => "IMAPS",
+            "_pop3" => "POP3",
+            "_pop3s" => "POP3S",
+            "_caldav" => "CalDAV",
+            "_caldavs" => "CalDAVS",
+            "_carddav" => "CardDAV",
+            "_carddavs" => "CardDAVS",
+            "_autodiscover" => "Autodiscover",
+            _ => "DNS",
+        },
+        report::Kind::Autoconfig if source.location.starts_with("https:") => "HTTPS",
+        report::Kind::Autoconfig => "HTTP",
+        report::Kind::IspDb => "ISPDB",
+        report::Kind::Autodiscover if source.name.contains("MobileSync") => "MobileSync",
+        report::Kind::Autodiscover if source.name.contains("POX") => "Outlook POX",
+        report::Kind::Autodiscover => "HTTP redirect",
+        report::Kind::Dav if source.location.contains("carddav") => "CardDAV",
+        report::Kind::Dav => "CalDAV",
+        report::Kind::Guess => "Hostname",
+    }
+}
+
+fn candidate_label<'a>(candidate: &'a report::Candidate, source: &report::Source) -> &'a str {
+    let implicit = srv_tls(source) || candidate.socket_types.iter().any(|mode| implicit_tls(mode));
+    match &candidate.service {
+        report::Service::Smtp if implicit => "SMTPS",
+        report::Service::Imap if implicit => "IMAPS",
+        report::Service::Pop3 if implicit => "POP3S",
+        report::Service::CalDav if candidate_tls(candidate, source) => "CalDAVS",
+        report::Service::CardDav if candidate_tls(candidate, source) => "CardDAVS",
+        report::Service::Smtp => "SMTP",
+        report::Service::Imap => "IMAP",
+        report::Service::Pop3 => "POP3",
+        report::Service::CalDav => "CalDAV",
+        report::Service::CardDav => "CardDAV",
+        report::Service::ActiveSync => "ActiveSync",
+        report::Service::Ews => "EWS",
+        report::Service::Other(name) => name,
+    }
+}
+
+fn srv_tls(source: &report::Source) -> bool {
+    source.kind == report::Kind::Srv
+        && matches!(
+            source.location.split('.').next(),
+            Some("_submissions" | "_imaps" | "_pop3s" | "_caldavs" | "_carddavs" | "_autodiscover")
+        )
+}
+
+fn implicit_tls(mode: &str) -> bool {
+    let mode = mode.trim().to_ascii_lowercase();
+    matches!(mode.as_str(), "ssl" | "tls")
+        || mode.starts_with("implicit tls")
+        || mode
+            .strip_prefix("ssl:")
+            .is_some_and(|value| matches!(value.trim(), "on" | "true" | "1"))
+        || mode
+            .strip_prefix("encryption:")
+            .is_some_and(|value| matches!(value.trim(), "ssl" | "tls"))
+}
+
+fn candidate_tls(candidate: &report::Candidate, source: &report::Source) -> bool {
+    transport_label(candidate, source).is_some()
+}
+
+fn transport_label(candidate: &report::Candidate, source: &report::Source) -> Option<&'static str> {
+    if srv_tls(source)
+        || candidate
+            .endpoint
+            .as_ref()
+            .and_then(report::Endpoint::address_url)
+            .is_some_and(|url| url.scheme() == "https")
+        || candidate.socket_types.iter().any(|mode| implicit_tls(mode))
+    {
+        Some("TLS")
+    } else if candidate.socket_types.iter().any(|mode| {
+        let mode = mode.trim().to_ascii_lowercase();
+        mode == "starttls"
+            || mode
+                .strip_prefix("encryption:")
+                .is_some_and(|value| value.trim() == "starttls")
+    }) {
+        Some("STARTTLS supported")
+    } else {
+        None
+    }
+}
+
+fn check_cell<'a>(label: &'a str, transport: Option<&'static str>) -> Element<'a, Message> {
+    row![
+        text(label),
+        transport.map(|label| check_view::badge(label, true))
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secure_config_fetch_does_not_imply_secure_mail_transport() {
+        let source = report::Source {
+            id: 1,
+            name: "Autoconfig".into(),
+            location: "https://autoconfig.example.com/mail/config-v1.1.xml".into(),
+            kind: report::Kind::Autoconfig,
+            status: report::Status::Found,
+            details: vec![],
+            redirects: vec![],
+        };
+        let mut candidate = report::Candidate::new(report::Service::Imap);
+        assert_eq!(candidate_label(&candidate, &source), "IMAP");
+        assert!(!candidate_tls(&candidate, &source));
+        candidate.socket_types = vec!["SSL".into()];
+        assert_eq!(candidate_label(&candidate, &source), "IMAPS");
+        assert!(candidate_tls(&candidate, &source));
+        assert_eq!(transport_label(&candidate, &source), Some("TLS"));
+        candidate.socket_types = vec!["STARTTLS".into()];
+        assert_eq!(candidate_label(&candidate, &source), "IMAP");
+        assert!(candidate_tls(&candidate, &source));
+        assert_eq!(
+            transport_label(&candidate, &source),
+            Some("STARTTLS supported")
+        );
+        candidate.socket_types = vec!["STARTTLS capability not checked".into()];
+        assert!(!candidate_tls(&candidate, &source));
+    }
+
+    #[test]
+    fn autodiscover_redirect_and_xml_formats_share_the_same_endpoint_group() {
+        let mut source = report::Source {
+            id: 1,
+            name: "Outlook POX".into(),
+            location: "https://autodiscover.example.com/autodiscover/autodiscover.xml".into(),
+            kind: report::Kind::Autodiscover,
+            status: report::Status::Found,
+            details: vec![],
+            redirects: vec![],
+        };
+        let endpoint = autodiscover_endpoint(&source);
+        source.name = "MobileSync".into();
+        assert_eq!(autodiscover_endpoint(&source), endpoint);
+        source.location = "http://autodiscover.example.com/autodiscover/autodiscover.xml".into();
+        assert_eq!(autodiscover_endpoint(&source), endpoint);
+        source.location = "https://example.com/autodiscover/autodiscover.xml".into();
+        source.redirects.push(report::Redirect {
+            from: source.location.clone(),
+            to: endpoint.clone(),
+            reason: "HTTP 302".into(),
+        });
+        assert_eq!(autodiscover_endpoint(&source), endpoint);
+    }
+}

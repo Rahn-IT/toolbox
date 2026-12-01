@@ -36,6 +36,7 @@ pub mod analyse_connection;
 mod arp;
 mod dns;
 pub mod dns_cache;
+pub mod email_autoconfiguration;
 pub mod eml;
 pub mod encoder;
 mod loading;
@@ -67,6 +68,7 @@ pub enum Module {
     Encoder(encoder::Encoder),
     SpellingAlphabet(spelling_alphabet::State),
     AnalyseConnection(analyse_connection::State),
+    EmailAutoconfiguration(email_autoconfiguration::State),
     DnsCache(dns_cache::State),
     PathLengthChecker(path_length_checker::PathLengthChecker),
     Nut(nut::Nut),

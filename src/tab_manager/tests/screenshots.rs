@@ -76,6 +76,34 @@ fn generate_connection_screenshots() -> Result<(), Box<dyn std::error::Error>> {
     render_screens(connection_screens())
 }
 
+#[test]
+#[ignore = "Generates isolated email discovery and approval screenshots"]
+fn generate_email_autoconfiguration_screenshots() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::email_autoconfiguration::State;
+    render_screens([
+        (
+            "email-autoconfiguration-checking",
+            Module::EmailAutoconfiguration(State::screenshot_checking_fixture()),
+            1100.0,
+        ),
+        (
+            "email-autoconfiguration",
+            Module::EmailAutoconfiguration(State::screenshot_fixture(false)),
+            1050.0,
+        ),
+        (
+            "email-autoconfiguration-password-skipped",
+            Module::EmailAutoconfiguration(State::screenshot_missing_password_fixture()),
+            850.0,
+        ),
+        (
+            "email-autoconfiguration-approval",
+            Module::EmailAutoconfiguration(State::screenshot_fixture(true)),
+            850.0,
+        ),
+    ])
+}
+
 fn connection_screens() -> [(&'static str, Module, f32); 3] {
     [
         (

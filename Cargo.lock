@@ -4461,6 +4461,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rfd",
+ "roxmltree",
  "sys-locale",
  "thiserror 2.0.21",
  "tokio",

@@ -1,5 +1,5 @@
 mod certificate_overlay;
-mod check_view;
+pub(crate) mod check_view;
 mod gateway;
 mod http;
 mod local_link;
