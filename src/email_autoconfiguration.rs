@@ -4,6 +4,7 @@ pub(crate) mod autoconfig;
 pub(crate) mod autodiscover;
 pub(crate) mod http;
 pub(crate) mod input;
+pub mod protocol;
 pub(crate) mod report;
 pub(crate) mod xml;
 
@@ -31,6 +32,7 @@ pub enum Message {
     InputEdited(String),
     UsernameEdited(String),
     PasswordEdited(String),
+    ProtocolSelected(protocol::Selection),
     Discover,
     Cancel,
     Finished(u64, discovery::Result),
@@ -42,6 +44,7 @@ pub enum Message {
 #[derive(Default)]
 pub struct State {
     input: String,
+    protocol: protocol::Selection,
     username: String,
     target: Option<input::Target>,
     secret: credentials::Secret,
@@ -70,6 +73,7 @@ impl State {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::ProtocolSelected(selection) => self.protocol = selection,
             Message::InputEdited(value) if !self.running && self.authenticating.is_none() => {
                 self.cancel_token.cancel();
                 self.run += 1;

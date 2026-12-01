@@ -33,6 +33,7 @@ impl State {
                     name: "DNS SRV".into(),
                     location: "_imaps._tcp.example.com".into(),
                     kind: report::Kind::Srv,
+                    service: Some(report::Service::Imap),
                     status: report::Status::Found,
                     details: vec!["Resolver 192.0.2.1:53; SRV 0 10 993 mail.example.com.".into()],
                     redirects: vec![],
@@ -42,6 +43,7 @@ impl State {
                     name: "Autodiscover (Outlook POX)".into(),
                     location: location.into(),
                     kind: report::Kind::Autodiscover,
+                    service: None,
                     status: report::Status::NeedsPassword,
                     details: vec!["HTTP 401; Basic authentication required".into()],
                     redirects: vec![],
@@ -51,6 +53,7 @@ impl State {
                     name: "Thunderbird Autoconfig".into(),
                     location: "https://autoconfig.example.com/mail/config-v1.1.xml".into(),
                     kind: report::Kind::Autoconfig,
+                    service: None,
                     status: report::Status::Found,
                     details: vec![
                         "Alternate settings retained even when another source takes precedence"
@@ -63,6 +66,7 @@ impl State {
                     name: "Autodiscover (MobileSync)".into(),
                     location: location.into(),
                     kind: report::Kind::Autodiscover,
+                    service: Some(report::Service::ActiveSync),
                     status: report::Status::Failed("MobileSync unavailable".into()),
                     details: vec![],
                     redirects: vec![],
@@ -73,6 +77,7 @@ impl State {
                     location: "http://autodiscover.example.com/autodiscover/autodiscover.xml"
                         .into(),
                     kind: report::Kind::Autodiscover,
+                    service: None,
                     status: report::Status::Failed("HTTP unavailable".into()),
                     details: vec![],
                     redirects: vec![],

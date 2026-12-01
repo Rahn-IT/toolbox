@@ -110,6 +110,14 @@ impl Pending {
 }
 
 impl Kind {
+    fn service(&self) -> Option<report::Service> {
+        match self {
+            Self::Dav(service) => Some(service.clone()),
+            Self::Autodiscover { mobile: true } => Some(report::Service::ActiveSync),
+            Self::Autoconfig | Self::Autodiscover { mobile: false } | Self::RedirectProbe => None,
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::Autoconfig => "Thunderbird Autoconfig",
@@ -268,6 +276,16 @@ fn dns_result(
     for (index, (owner, kind)) in queries.iter().enumerate() {
         let answer = answers.get(index).and_then(Option::as_ref);
         let mut source = source(next, &format!("DNS {kind}"), owner, report::Kind::Srv);
+        source.service = specifications
+            .iter()
+            .find(|(label, _, _)| {
+                owner
+                    .strip_prefix(label)
+                    .is_some_and(|suffix| suffix.starts_with('.'))
+            })
+            .and_then(|(_, service, _)| {
+                (!matches!(service, report::Service::Other(_))).then(|| service.clone())
+            });
         next += 1;
         match answer {
             Some(answer) => {
@@ -795,6 +813,7 @@ pub(super) async fn retry(
         kind_source(&pending.kind),
     );
     source.redirects = pending.redirects.clone();
+    source.service = pending.kind.service();
     source
         .details
         .push("Authenticated attempt approved for this destination domain".into());
@@ -884,6 +903,7 @@ fn source(id: u64, name: &str, location: &str, kind: report::Kind) -> report::So
         name: name.into(),
         location: location.into(),
         kind,
+        service: None,
         status: report::Status::Checking,
         details: Vec::new(),
         redirects: Vec::new(),
@@ -907,6 +927,7 @@ fn push_job(
     mailbox: Option<&str>,
 ) {
     let mut source = source(*next, kind.label(), url.as_str(), source_kind);
+    source.service = kind.service();
     *next += 1;
     if url.scheme() == "http" {
         source.details.push(
@@ -1377,6 +1398,7 @@ fn guesses(target: &input::Target, next: &mut u64, report: &mut report::Report) 
                 );
                 *next += 1;
                 source.status = report::Status::Found;
+                source.service = Some(service.clone());
                 source.details.push("Guess only; not a published configuration. TCP does not verify the advertised protocol.".into());
                 let mut candidate = report::Candidate::new(service.clone());
                 candidate.endpoint = report::Endpoint::host(&host, port).ok();
@@ -1399,6 +1421,126 @@ fn guesses(target: &input::Target, next: &mut u64, report: &mut report::Report) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initial_dns_sources_keep_service_ownership_without_records() {
+        let target = input::Target::parse("example.test").unwrap();
+        let report = initial_report(&target);
+        assert_eq!(report.sources.len(), 15);
+        for source in report.sources {
+            let expected = if source.location.starts_with("_submission") {
+                Some(report::Service::Smtp)
+            } else if source.location.starts_with("_imap") {
+                Some(report::Service::Imap)
+            } else if source.location.starts_with("_pop3") {
+                Some(report::Service::Pop3)
+            } else if source.location.starts_with("_caldav") {
+                Some(report::Service::CalDav)
+            } else if source.location.starts_with("_carddav") {
+                Some(report::Service::CardDav)
+            } else {
+                None
+            };
+            assert_eq!(source.service, expected, "{}", source.location);
+            assert_eq!(source.status, report::Status::Checking);
+        }
+    }
+
+    #[test]
+    fn http_source_ownership_is_derived_from_discovery_kind() {
+        let mut jobs = Vec::new();
+        let mut next = 1;
+        for (kind, expected) in [
+            (
+                Kind::Dav(report::Service::CalDav),
+                Some(report::Service::CalDav),
+            ),
+            (
+                Kind::Dav(report::Service::CardDav),
+                Some(report::Service::CardDav),
+            ),
+            (
+                Kind::Autodiscover { mobile: true },
+                Some(report::Service::ActiveSync),
+            ),
+            (Kind::Autodiscover { mobile: false }, None),
+            (Kind::RedirectProbe, None),
+            (Kind::Autoconfig, None),
+        ] {
+            let source_kind = kind_source(&kind);
+            push_job(
+                &mut jobs,
+                &mut next,
+                Url::parse("https://redirected.test/custom").unwrap(),
+                kind,
+                source_kind,
+                Some("alice@example.test"),
+            );
+            assert_eq!(jobs.last().unwrap().source.service, expected);
+        }
+        let mut report = report::Report::default();
+        guesses(
+            &input::Target::parse("example.test").unwrap(),
+            &mut next,
+            &mut report,
+        );
+        for candidate in &report.candidates {
+            assert_eq!(
+                report
+                    .sources
+                    .iter()
+                    .find(|source| source.id == candidate.source)
+                    .unwrap()
+                    .service
+                    .as_ref(),
+                Some(&candidate.service)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn approved_retry_retains_protocol_scope_on_failed_credentials() {
+        for (kind, expected) in [
+            (
+                Kind::Dav(report::Service::CardDav),
+                Some(report::Service::CardDav),
+            ),
+            (
+                Kind::Autodiscover { mobile: true },
+                Some(report::Service::ActiveSync),
+            ),
+            (Kind::Autodiscover { mobile: false }, None),
+        ] {
+            let pending = Pending {
+                id: 1,
+                source: 1,
+                request: http::Request::new(
+                    Url::parse("https://redirected.test/custom").unwrap(),
+                    Method::GET,
+                    None,
+                )
+                .unwrap(),
+                kind,
+                mailbox: Some("alice@example.test".into()),
+                redirects: Vec::new(),
+            };
+            let result = retry(
+                pending,
+                "invalid:name".into(),
+                "test-password".into(),
+                CancellationToken::new(),
+                Vec::new(),
+                Authentication::new("invalid:name".into(), "test-password".into(), Vec::new()),
+            )
+            .await;
+            assert_eq!(result.report.sources.len(), 1);
+            assert_eq!(result.report.sources[0].service, expected);
+            assert!(matches!(
+                result.report.sources[0].status,
+                report::Status::Failed(_)
+            ));
+        }
+    }
 
     #[test]
     fn domain_approval_authenticates_initial_requests_and_rechecks_each_destination() {

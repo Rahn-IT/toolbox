@@ -16,6 +16,7 @@ pub(crate) struct Source {
     pub name: String,
     pub location: String,
     pub kind: Kind,
+    pub service: Option<Service>,
     pub status: Status,
     pub details: Vec<String>,
     pub redirects: Vec<Redirect>,
