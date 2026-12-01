@@ -6,7 +6,7 @@
 ## Checklist
 
 - [x] Phase 1 — Model protocol selection and source ownership
-- [ ] Phase 2 — Filter results and reveal hidden protocol evidence
+- [x] Phase 2 — Filter results and reveal hidden protocol evidence
 - [ ] Phase 3 — Validate filtering and compact presentation
 
 ## Goal
@@ -87,3 +87,7 @@ Network request selection, rediscovery on dropdown changes, protocol handshakes,
 Round 1 — 2026-12-01: Reviewer checked the actual state/view/discovery implementation and found the plan suitable for minimap. Addressed all three findings: (1) preserve one Autodiscover discovery row per endpoint instead of reintroducing per-schema rows; (2) define neutral No Matching Configuration for successful shared documents lacking the selected service, with credential/error status precedence; (3) use fixed method relevance rules so incremental progress does not cause irrelevant headings to appear. Also explicitly associate MobileSync sources with ActiveSync. Reviewer confirmed source metadata should be populated in dns_result, push_job, guesses, and retry; existing deferred HTTP omission needs no queue/status redesign.
 
 Approved by user, with placement refined to right-aligned above results. Execute the phases directly with available tools and focused agent assistance; the separate dispatch-loop skill is not installed. No additional execution checkpoint is needed after the user's approval.
+
+Phase 1 implemented and committed as bb9665c: source metadata, selection state and matching; 58 email discovery tests passed, 1 ignored. Formatting and compilation passed.
+
+Phase 2 code review corrected two edge cases: admit actual matching candidates even if a MobileSync request unexpectedly receives another schema, and preserve relevant terminal errors ahead of neutral grouped No Matching Configuration without reviving consumed historical password challenges. Dropdown is right-aligned above results and remains presentation-only during a run.

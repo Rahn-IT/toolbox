@@ -1,9 +1,9 @@
 use iced::{
     Alignment, Element, Length,
-    widget::{button, column, container, row, scrollable, text, text_input},
+    widget::{button, column, container, pick_list, row, scrollable, space, text, text_input},
 };
 
-use super::{Message, State, report};
+use super::{Message, State, protocol::Selection, report};
 use crate::analyse_connection::check_view;
 
 impl State {
@@ -55,6 +55,21 @@ impl State {
         ]
         .spacing(24);
         if let Some(report) = &self.report {
+            content = content.push(
+                row![
+                    space::horizontal(),
+                    text("Protocol"),
+                    pick_list(
+                        Selection::ALL,
+                        Some(self.protocol),
+                        Message::ProtocolSelected
+                    )
+                    .padding([12, 16])
+                    .width(180),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            );
             for warning in &report.incomplete {
                 content = content.push(check_view::warning_badge(warning));
             }
@@ -70,15 +85,17 @@ impl State {
             .into_iter()
             .enumerate()
             {
+                if !method_matches(self.protocol, method) {
+                    continue;
+                }
                 let mut checks = Vec::new();
                 if method == 4 {
                     let mut endpoints =
                         std::collections::BTreeMap::<String, Vec<&report::Source>>::new();
-                    for source in report
-                        .sources
-                        .iter()
-                        .filter(|source| source.kind == report::Kind::Autodiscover)
-                    {
+                    for source in report.sources.iter().filter(|source| {
+                        source.kind == report::Kind::Autodiscover
+                            && source_matches(self.protocol, source, report)
+                    }) {
                         endpoints
                             .entry(autodiscover_endpoint(source))
                             .or_default()
@@ -107,9 +124,10 @@ impl State {
                             .and_then(|url| url.host_str().map(str::to_owned))
                             .unwrap_or_else(|| endpoint.clone());
                         let mut checks = Vec::new();
-                        if sources
-                            .iter()
-                            .all(|source| source.status == report::Status::Absent)
+                        if self.protocol == Selection::All
+                            && sources
+                                .iter()
+                                .all(|source| source.status == report::Status::Absent)
                         {
                             checks.push((
                                 check_cell("", None),
@@ -118,15 +136,14 @@ impl State {
                         } else {
                             checks.push((
                                 check_cell("Autodiscover", None),
-                                Some(self.autodiscover_view(&sources, endpoint)),
+                                Some(self.autodiscover_view(&sources, endpoint, report)),
                             ));
                         }
                         for source in sources {
-                            for candidate in report
-                                .candidates
-                                .iter()
-                                .filter(|candidate| candidate.source == source.id)
-                            {
+                            for candidate in report.candidates.iter().filter(|candidate| {
+                                candidate.source == source.id
+                                    && self.protocol.matches(&candidate.service)
+                            }) {
                                 checks.push((
                                     check_cell(
                                         candidate_label(candidate, source),
@@ -148,12 +165,18 @@ impl State {
                     continue;
                 }
                 for source in report.sources.iter().filter(|source| {
-                    discovery_method(source) == method && source.status != report::Status::Absent
+                    discovery_method(source) == method
+                        && source_matches(self.protocol, source, report)
+                        && (self.protocol != Selection::All
+                            || source.status != report::Status::Absent)
                 }) {
                     let candidates: Vec<_> = report
                         .candidates
                         .iter()
-                        .filter(|candidate| candidate.source == source.id)
+                        .filter(|candidate| {
+                            candidate.source == source.id
+                                && self.protocol.matches(&candidate.service)
+                        })
                         .collect();
                     let source_row = candidates.is_empty()
                         || matches!(
@@ -169,7 +192,7 @@ impl State {
                                 srv_tls(source).then_some("TLS"),
                                 source,
                             ),
-                            Some(self.source_view(source)),
+                            Some(self.source_view(source, report)),
                         ));
                     }
                     for candidate in candidates {
@@ -208,6 +231,7 @@ impl State {
         &self,
         sources: &[&report::Source],
         endpoint: String,
+        report: &report::Report,
     ) -> Element<'_, Message> {
         let pending = self
             .pending
@@ -236,7 +260,33 @@ impl State {
                 .map(|source| source.status.clone())
                 .unwrap_or(report::Status::Absent)
         };
-        let mut content = row![text(endpoint).width(Length::Fill), status_badge(&status)]
+        let missing_configuration = self.protocol != Selection::All
+            && status == report::Status::Found
+            && !report.candidates.iter().any(|candidate| {
+                sources.iter().any(|source| source.id == candidate.source)
+                    && self.protocol.matches(&candidate.service)
+            });
+        let badge = if missing_configuration {
+            sources
+                .iter()
+                .filter(|source| {
+                    !matches!(
+                        source.status,
+                        report::Status::Found
+                            | report::Status::Absent
+                            | report::Status::NeedsPassword
+                            | report::Status::AwaitingApproval
+                    )
+                })
+                .max_by_key(|source| source.id)
+                .map_or_else(
+                    || check_view::neutral_badge("No Matching Configuration"),
+                    |source| status_badge(&source.status),
+                )
+        } else {
+            status_badge(&status)
+        };
+        let mut content = row![text(endpoint).width(Length::Fill), badge]
             .spacing(12)
             .align_y(Alignment::Center);
         if let Some(pending) = pending {
@@ -254,7 +304,11 @@ impl State {
         content.into()
     }
 
-    fn source_view<'a>(&'a self, source: &'a report::Source) -> Element<'a, Message> {
+    fn source_view<'a>(
+        &'a self,
+        source: &'a report::Source,
+        report: &report::Report,
+    ) -> Element<'a, Message> {
         let pending = self
             .pending
             .iter()
@@ -270,7 +324,17 @@ impl State {
         } else {
             source.status.clone()
         };
-        let badge = status_badge(&status);
+        let missing_configuration = self.protocol != Selection::All
+            && status == report::Status::Found
+            && matches!(source.kind, report::Kind::Autoconfig | report::Kind::IspDb)
+            && !report.candidates.iter().any(|candidate| {
+                candidate.source == source.id && self.protocol.matches(&candidate.service)
+            });
+        let badge = if missing_configuration {
+            check_view::neutral_badge("No Matching Configuration")
+        } else {
+            status_badge(&status)
+        };
         let location = if source.kind == report::Kind::Srv {
             source
                 .details
@@ -307,7 +371,15 @@ impl State {
         candidate: &'a report::Candidate,
         report: &'a report::Report,
     ) -> Option<Element<'a, Message>> {
-        let endpoint = candidate.endpoint.as_ref()?;
+        let Some(endpoint) = candidate.endpoint.as_ref() else {
+            return (self.protocol != Selection::All).then(|| {
+                row![
+                    space::horizontal(),
+                    check_view::neutral_badge("No Endpoint")
+                ]
+                .into()
+            });
+        };
         let address = row![
             text(endpoint.hostname()),
             check_view::neutral_badge(endpoint.port().to_string()),
@@ -375,10 +447,30 @@ impl State {
         if probes.is_empty()
             && !self.running
             && self.authenticating_source != Some(candidate.source)
+            && self.protocol == Selection::All
         {
             return None;
         }
-        let status = if probes.is_empty() {
+        let status = if probes.is_empty()
+            && !self.running
+            && self.authenticating_source != Some(candidate.source)
+        {
+            if candidate
+                .notes
+                .iter()
+                .any(|note| note.starts_with("Address lookup:"))
+            {
+                check_view::badge("DNS Lookup Failed", false)
+            } else if candidate
+                .notes
+                .iter()
+                .any(|note| note == "No IP addresses returned")
+            {
+                check_view::neutral_badge("No IP Addresses")
+            } else {
+                check_view::neutral_badge("Not Checked")
+            }
+        } else if probes.is_empty() {
             check_view::checking()
         } else if connected > 0 {
             check_view::badge("Port Reachable", true)
@@ -408,10 +500,34 @@ impl State {
     }
 }
 
+fn source_matches(selection: Selection, source: &report::Source, report: &report::Report) -> bool {
+    source
+        .service
+        .as_ref()
+        .is_none_or(|service| selection.matches(service))
+        || report
+            .candidates
+            .iter()
+            .any(|candidate| candidate.source == source.id && selection.matches(&candidate.service))
+}
+
+fn method_matches(selection: Selection, method: usize) -> bool {
+    selection == Selection::All
+        || match method {
+            1 | 5 => matches!(selection, Selection::CalDav | Selection::CardDav),
+            6 => matches!(
+                selection,
+                Selection::Smtp | Selection::Imap | Selection::Pop3
+            ),
+            _ => true,
+        }
+}
+
 fn status_badge(status: &report::Status) -> Element<'static, Message> {
     match status {
         report::Status::Checking => check_view::checking(),
         report::Status::Found => check_view::badge(status.to_string(), true),
+        report::Status::Absent => check_view::neutral_badge("Not Found"),
         report::Status::Failed(_) => check_view::badge("Failed", false),
         report::Status::Malformed(_) => check_view::badge("Malformed", false),
         report::Status::CredentialsRejected => check_view::badge(status.to_string(), false),
@@ -478,7 +594,7 @@ fn source_label(source: &report::Source) -> &str {
         report::Kind::Autodiscover if source.name.contains("MobileSync") => "MobileSync",
         report::Kind::Autodiscover if source.name.contains("POX") => "Outlook POX",
         report::Kind::Autodiscover => "HTTP redirect",
-        report::Kind::Dav if source.location.contains("carddav") => "CardDAV",
+        report::Kind::Dav if source.service == Some(report::Service::CardDav) => "CardDAV",
         report::Kind::Dav => "CalDAV",
         report::Kind::Guess => "Hostname",
     }
