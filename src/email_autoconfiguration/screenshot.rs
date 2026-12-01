@@ -1,6 +1,59 @@
 use super::{State, discovery, http, input, report};
 
 impl State {
+    pub(crate) fn screenshot_filtered_fixture() -> Self {
+        let mut state = Self::screenshot_fixture(false);
+        state.protocol = super::protocol::Selection::Imap;
+        state.pending.clear();
+        let previous = state.report.take().expect("fixture report");
+        let mut report = discovery::initial_report(state.target.as_ref().expect("fixture target"));
+        for source in &mut report.sources {
+            source.status = report::Status::Absent;
+        }
+        let imaps = report
+            .sources
+            .iter_mut()
+            .find(|source| source.location.starts_with("_imaps."))
+            .expect("IMAPS source");
+        imaps.status = report::Status::Found;
+        let imaps_id = imaps.id;
+        let mut xml = previous
+            .sources
+            .iter()
+            .find(|source| source.id == 3)
+            .expect("Autoconfig source")
+            .clone();
+        xml.id = 100;
+        report.sources.push(xml);
+        report.candidates = previous.candidates;
+        report.sockets = previous.sockets;
+        for candidate in &mut report.candidates {
+            candidate.source = if candidate.source == 1 { imaps_id } else { 100 };
+        }
+        for (index, hostname) in [
+            None,
+            Some("unprobed.example.com"),
+            Some("unresolved.example.com"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut candidate = report::Candidate::new(report::Service::Imap);
+            candidate.id = 1000 + index as u64;
+            candidate.source = 100;
+            candidate.endpoint =
+                hostname.and_then(|hostname| report::Endpoint::host(hostname, 143).ok());
+            if index == 2 {
+                candidate
+                    .notes
+                    .push("Address lookup: DNS resolution failed".into());
+            }
+            report.candidates.push(candidate);
+        }
+        state.report = Some(report);
+        state
+    }
+
     pub(crate) fn screenshot_checking_fixture() -> Self {
         let mut state = Self::default();
         state.input = "alice@example.com".into();

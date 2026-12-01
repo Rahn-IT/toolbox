@@ -13,7 +13,7 @@ impl State {
         let form = column![
             column![
                 text("Domain or email address"),
-                text_input("example.com or alice@example.com", &self.input)
+                text_input("alice@example.com", &self.input)
                     .id(super::INPUT_ID)
                     .on_input_maybe(editable.then_some(Message::InputEdited))
                     .on_submit_maybe(submit.clone())

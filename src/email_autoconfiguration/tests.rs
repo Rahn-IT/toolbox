@@ -1,5 +1,509 @@
 use super::*;
 
+fn filter_source(
+    id: u64,
+    kind: report::Kind,
+    service: Option<report::Service>,
+    location: &str,
+    status: report::Status,
+) -> report::Source {
+    report::Source {
+        id,
+        name: if kind == report::Kind::Srv {
+            "DNS SRV"
+        } else {
+            "Discovery"
+        }
+        .into(),
+        location: location.into(),
+        kind,
+        service,
+        status,
+        details: Vec::new(),
+        redirects: Vec::new(),
+    }
+}
+
+fn filter_candidate(
+    source: u64,
+    service: report::Service,
+    host: &str,
+    port: u16,
+) -> report::Candidate {
+    let mut candidate = report::Candidate::new(service);
+    candidate.source = source;
+    candidate.endpoint = report::Endpoint::host(host, port).ok();
+    candidate
+}
+
+fn assert_filter_text(state: &State, present: &[&str], absent: &[&str]) {
+    let mut ui = iced_test::simulator(state.view());
+    for label in present {
+        assert!(ui.find(*label).is_ok(), "missing text: {label}");
+    }
+    for label in absent {
+        assert!(ui.find(*label).is_err(), "unexpected text: {label}");
+    }
+}
+
+#[test]
+fn protocol_filter_round_trip_restores_all_compact_results() {
+    let mut state = State::screenshot_fixture(false);
+    assert_eq!(state.protocol, protocol::Selection::All);
+    let report = state.report.as_mut().unwrap();
+    let mut missing = report::Candidate::new(report::Service::Imap);
+    missing.source = 3;
+    report.candidates.push(missing);
+    report.candidates.push(filter_candidate(
+        3,
+        report::Service::Imap,
+        "unchecked-imap.example.com",
+        143,
+    ));
+    assert_filter_text(
+        &state,
+        &["IMAPS", "smtp.example.com"],
+        &["No Endpoint", "unchecked-imap.example.com", "Not Checked"],
+    );
+    assert_eq!(
+        state
+            .update(Message::ProtocolSelected(protocol::Selection::Imap))
+            .units(),
+        0
+    );
+    assert_filter_text(
+        &state,
+        &[
+            "IMAPS",
+            "No Endpoint",
+            "unchecked-imap.example.com",
+            "Not Checked",
+        ],
+        &["smtp.example.com"],
+    );
+    assert_eq!(
+        state
+            .update(Message::ProtocolSelected(protocol::Selection::All))
+            .units(),
+        0
+    );
+    assert_filter_text(
+        &state,
+        &["IMAPS", "smtp.example.com"],
+        &["No Endpoint", "unchecked-imap.example.com", "Not Checked"],
+    );
+}
+
+#[test]
+fn selected_imap_reveals_absent_and_unprobed_evidence_without_unrelated_methods() {
+    let mut state = State::screenshot_fixture(false);
+    let report = state.report.as_mut().unwrap();
+    report.sources.push(filter_source(
+        100,
+        report::Kind::Srv,
+        Some(report::Service::Imap),
+        "_imap._tcp.example.com.",
+        report::Status::Absent,
+    ));
+    let mut txt = filter_source(
+        101,
+        report::Kind::Srv,
+        Some(report::Service::CardDav),
+        "_carddavs._tcp.example.com.",
+        report::Status::Absent,
+    );
+    txt.name = "DNS TXT".into();
+    report.sources.push(txt);
+    report.sources.push(filter_source(
+        102,
+        report::Kind::Dav,
+        Some(report::Service::CalDav),
+        "https://unrelated.example.com/calendar",
+        report::Status::Absent,
+    ));
+    let mut missing = report::Candidate::new(report::Service::Imap);
+    missing.source = 3;
+    report.candidates.push(missing);
+    report.candidates.push(filter_candidate(
+        3,
+        report::Service::Imap,
+        "not-checked.example.com",
+        143,
+    ));
+    let mut dns_failure =
+        filter_candidate(3, report::Service::Imap, "dns-failure.example.com", 993);
+    dns_failure.socket_types.push("SSL".into());
+    dns_failure
+        .notes
+        .push("Address lookup: test resolver failed".into());
+    report.candidates.push(dns_failure);
+    let _ = state.update(Message::ProtocolSelected(protocol::Selection::Imap));
+    assert_filter_text(
+        &state,
+        &[
+            "(_imap._tcp.example.com)",
+            "Not Found",
+            "No Endpoint",
+            "not-checked.example.com",
+            "Not Checked",
+            "dns-failure.example.com",
+            "DNS Lookup Failed",
+            "IMAPS",
+        ],
+        &[
+            "smtp.example.com",
+            "DNS TXT",
+            "CalDAV / CardDAV",
+            "https://unrelated.example.com/calendar",
+            "(_carddavs._tcp.example.com)",
+        ],
+    );
+}
+
+#[test]
+fn shared_xml_without_selected_settings_preserves_pending_and_error_precedence() {
+    let mut state = State::screenshot_fixture(false);
+    state.pending.clear();
+    state
+        .report
+        .as_mut()
+        .unwrap()
+        .sources
+        .retain(|source| source.id == 3);
+    state
+        .report
+        .as_mut()
+        .unwrap()
+        .candidates
+        .retain(|candidate| candidate.service == report::Service::Smtp);
+    let _ = state.update(Message::ProtocolSelected(protocol::Selection::Imap));
+    assert_filter_text(
+        &state,
+        &["No Matching Configuration"],
+        &["smtp.example.com"],
+    );
+    let pending = discovery::Pending {
+        id: 48,
+        source: 3,
+        request: http::Request::new(
+            reqwest::Url::parse("https://autoconfig.example.com/mail/config-v1.1.xml").unwrap(),
+            reqwest::Method::GET,
+            None,
+        )
+        .unwrap(),
+        kind: discovery::Kind::Autoconfig,
+        mailbox: Some("alice@example.com".into()),
+        redirects: Vec::new(),
+    };
+    state.pending.push(pending);
+    assert_filter_text(
+        &state,
+        &["Skipped — password not supplied", "Approve domain"],
+        &["No Matching Configuration"],
+    );
+    let _ = state.update(Message::PasswordEdited("test-password".into()));
+    assert_filter_text(
+        &state,
+        &["Awaiting approval", "Approve domain"],
+        &["No Matching Configuration"],
+    );
+    state.pending.clear();
+    state.report.as_mut().unwrap().sources[0].status =
+        report::Status::Failed("test transport failure".into());
+    assert_filter_text(&state, &["Failed"], &["No Matching Configuration"]);
+
+    let endpoint = "https://autodiscover.example.com/autodiscover/autodiscover.xml";
+    state.report = Some(report::Report {
+        sources: vec![
+            filter_source(
+                1,
+                report::Kind::Autodiscover,
+                None,
+                endpoint,
+                report::Status::Found,
+            ),
+            filter_source(
+                2,
+                report::Kind::Autodiscover,
+                None,
+                endpoint,
+                report::Status::Failed("test POX failure".into()),
+            ),
+        ],
+        candidates: vec![filter_candidate(
+            1,
+            report::Service::Ews,
+            "ews-only.example.com",
+            443,
+        )],
+        ..Default::default()
+    });
+    assert_filter_text(
+        &state,
+        &["Failed"],
+        &["No Matching Configuration", "ews-only.example.com"],
+    );
+    state
+        .report
+        .as_mut()
+        .unwrap()
+        .candidates
+        .push(filter_candidate(
+            1,
+            report::Service::Imap,
+            "matching-imap.example.com",
+            143,
+        ));
+    assert_filter_text(
+        &state,
+        &["Found", "matching-imap.example.com"],
+        &["No Matching Configuration", "Failed"],
+    );
+
+    let report = state.report.as_mut().unwrap();
+    report
+        .candidates
+        .retain(|candidate| candidate.service == report::Service::Ews);
+    report.sources[0].status = report::Status::NeedsPassword;
+    report.sources[1].id = 1_000_001;
+    report.sources[1].status = report::Status::Found;
+    report.candidates[0].source = 1_000_001;
+    assert_filter_text(
+        &state,
+        &["No Matching Configuration"],
+        &[
+            "Skipped — password not supplied",
+            "Awaiting approval",
+            "Approve domain",
+        ],
+    );
+}
+
+#[test]
+fn selected_carddav_keeps_failed_redirected_sources_by_explicit_ownership() {
+    let mut state = State::default();
+    let mut carddav = filter_source(
+        1,
+        report::Kind::Dav,
+        Some(report::Service::CardDav),
+        "https://redirected.example.net/custom/address-book",
+        report::Status::Failed("TLS validation failed".into()),
+    );
+    carddav.redirects.push(report::Redirect {
+        from: "https://example.com/.well-known/carddav".into(),
+        to: carddav.location.clone(),
+        reason: "HTTP 302".into(),
+    });
+    state.report = Some(report::Report {
+        sources: vec![
+            carddav,
+            filter_source(
+                2,
+                report::Kind::Dav,
+                Some(report::Service::CalDav),
+                "https://calendar-only.example.net/custom",
+                report::Status::Absent,
+            ),
+        ],
+        ..Default::default()
+    });
+    let _ = state.update(Message::ProtocolSelected(protocol::Selection::CardDav));
+    assert_filter_text(
+        &state,
+        &[
+            "CalDAV / CardDAV",
+            "CardDAV",
+            "https://redirected.example.net/custom/address-book",
+            "Failed",
+            "DNS TXT",
+        ],
+        &[
+            "https://calendar-only.example.net/custom",
+            "Common hostnames",
+        ],
+    );
+}
+
+#[test]
+fn selected_imap_keeps_matching_settings_returned_to_a_mobilesync_request() {
+    let mut state = State::default();
+    state.report = Some(report::Report {
+        sources: vec![
+            filter_source(
+                1,
+                report::Kind::Autodiscover,
+                Some(report::Service::ActiveSync),
+                "https://mixed.example.com/autodiscover/autodiscover.xml",
+                report::Status::Found,
+            ),
+            filter_source(
+                2,
+                report::Kind::Autodiscover,
+                Some(report::Service::ActiveSync),
+                "https://empty-mobile.example.com/autodiscover/autodiscover.xml",
+                report::Status::Failed("unsupported schema".into()),
+            ),
+            filter_source(
+                3,
+                report::Kind::Autodiscover,
+                None,
+                "http://mixed.example.com/autodiscover/autodiscover.xml",
+                report::Status::Absent,
+            ),
+        ],
+        candidates: vec![filter_candidate(
+            1,
+            report::Service::Imap,
+            "mobile-response-imap.example.com",
+            143,
+        )],
+        ..Default::default()
+    });
+    let _ = state.update(Message::ProtocolSelected(protocol::Selection::Imap));
+    assert_filter_text(
+        &state,
+        &[
+            "Autodiscover XML (mixed.example.com)",
+            "mobile-response-imap.example.com",
+            "Not Checked",
+        ],
+        &[
+            "Autodiscover XML (empty-mobile.example.com)",
+            "No Matching Configuration",
+            "MobileSync",
+        ],
+    );
+}
+
+#[test]
+fn selection_changes_during_discovery_and_authentication_preserve_progress_identity() {
+    let mut state = State::screenshot_fixture(false);
+    state.run = 42;
+    state.running = true;
+    state.secret.set("test-password".into());
+    state.approved_domains.push("example.com".into());
+    let mut report = state.report.clone().unwrap();
+    report.candidates.push(filter_candidate(
+        3,
+        report::Service::Imap,
+        "live-imap.example.com",
+        143,
+    ));
+    let sources = report.sources.len();
+    assert_eq!(
+        state
+            .update(Message::ProtocolSelected(protocol::Selection::Imap))
+            .units(),
+        0
+    );
+    let _ = state.update(Message::Progress(
+        42,
+        discovery::Progress::Snapshot(discovery::Result {
+            report,
+            pending: state.pending.clone(),
+        }),
+    ));
+    let _ = state.update(Message::Progress(
+        42,
+        discovery::Progress::Probe(report::Probe {
+            address: "192.0.2.99:143".parse().unwrap(),
+            hosts: vec!["live-imap.example.com".into()],
+            outcome: report::Outcome::Connected,
+        }),
+    ));
+    assert_filter_text(
+        &state,
+        &["live-imap.example.com", "Port Reachable"],
+        &["smtp.example.com"],
+    );
+    assert_eq!(state.report.as_ref().unwrap().sources.len(), sources);
+    let _ = state.update(Message::Progress(
+        41,
+        discovery::Progress::Snapshot(discovery::Result::default()),
+    ));
+    assert_eq!(state.report.as_ref().unwrap().sources.len(), sources);
+    state.running = false;
+    state.authenticating = Some(32);
+    state.authenticating_source = Some(2);
+    assert_eq!(
+        state
+            .update(Message::ProtocolSelected(protocol::Selection::CardDav))
+            .units(),
+        0
+    );
+    assert_eq!(state.run, 42);
+    assert_eq!(state.authenticating, Some(32));
+    assert_eq!(state.authenticating_source, Some(2));
+    assert_eq!(state.pending.len(), 1);
+    assert_eq!(state.approved_domains, ["example.com"]);
+    assert_eq!(state.secret.as_str(), "test-password");
+    assert!(!state.cancel_token.is_cancelled());
+}
+
+#[test]
+fn other_filter_excludes_bootstrap_candidates_and_does_not_invent_http_fallback() {
+    let mut state = State::default();
+    state.report = Some(report::Report {
+        sources: vec![
+            filter_source(
+                1,
+                report::Kind::Autoconfig,
+                None,
+                "https://autoconfig.example.com/mail/config-v1.1.xml",
+                report::Status::Found,
+            ),
+            filter_source(
+                2,
+                report::Kind::Srv,
+                None,
+                "_autodiscover._tcp.example.com.",
+                report::Status::Found,
+            ),
+        ],
+        candidates: vec![
+            filter_candidate(
+                1,
+                report::Service::Other("XMPP".into()),
+                "xmpp.example.com",
+                5222,
+            ),
+            filter_candidate(
+                2,
+                report::Service::Other("Autodiscover".into()),
+                "bootstrap.example.com",
+                443,
+            ),
+        ],
+        ..Default::default()
+    });
+    assert_eq!(
+        state
+            .update(Message::ProtocolSelected(protocol::Selection::Other))
+            .units(),
+        0
+    );
+    assert_filter_text(
+        &state,
+        &[
+            "XMPP",
+            "xmpp.example.com",
+            "Not Checked",
+            "(_autodiscover._tcp.example.com)",
+        ],
+        &[
+            "bootstrap.example.com",
+            "HTTP",
+            "http://autoconfig.example.com/mail/config-v1.1.xml",
+            "Common hostnames",
+            "DNS TXT",
+            "CalDAV / CardDAV",
+        ],
+    );
+    assert_eq!(state.report.as_ref().unwrap().sources.len(), 2);
+    assert_eq!(state.report.as_ref().unwrap().candidates.len(), 2);
+    assert!(state.pending.is_empty());
+}
+
 #[test]
 fn discovery_seeds_domain_approval_and_reuses_supplied_password() {
     let mut state = State::default();

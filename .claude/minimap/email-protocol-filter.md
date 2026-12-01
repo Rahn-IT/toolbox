@@ -7,7 +7,7 @@
 
 - [x] Phase 1 — Model protocol selection and source ownership
 - [x] Phase 2 — Filter results and reveal hidden protocol evidence
-- [ ] Phase 3 — Validate filtering and compact presentation
+- [x] Phase 3 — Validate filtering and compact presentation
 
 ## Goal
 
@@ -91,3 +91,7 @@ Approved by user, with placement refined to right-aligned above results. Execute
 Phase 1 implemented and committed as bb9665c: source metadata, selection state and matching; 58 email discovery tests passed, 1 ignored. Formatting and compilation passed.
 
 Phase 2 code review corrected two edge cases: admit actual matching candidates even if a MobileSync request unexpectedly receives another schema, and preserve relevant terminal errors ahead of neutral grouped No Matching Configuration without reviving consumed historical password challenges. Dropdown is right-aligned above results and remains presentation-only during a run.
+
+Phase 2 committed as 4604eeb. Phase 3 added seven behavioral tests and a dedicated selected-IMAP screenshot fixture, covering retained hidden evidence, All round-trip, mixed-schema responses, grouped error/credential precedence, redirected DAV scope, Other/bootstrap distinction, and zero tasks on selection. User's followup also simplified the input placeholder to alice@example.com.
+
+Validation completed: cargo fmt --check and cargo check --locked passed; full cargo test --locked passed with 331 passed and 13 ignored; isolated screenshot generation passed and All/selected views were visually inspected. cargo clippy --locked --all-targets completed with warnings and no errors. No release build or publication was performed.
