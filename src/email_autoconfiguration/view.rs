@@ -124,21 +124,10 @@ impl State {
                             .and_then(|url| url.host_str().map(str::to_owned))
                             .unwrap_or_else(|| endpoint.clone());
                         let mut checks = Vec::new();
-                        if self.protocol == Selection::All
-                            && sources
-                                .iter()
-                                .all(|source| source.status == report::Status::Absent)
-                        {
-                            checks.push((
-                                check_cell("", None),
-                                Some(check_view::neutral_badge("Nothing Found")),
-                            ));
-                        } else {
-                            checks.push((
-                                check_cell("Autodiscover", None),
-                                Some(self.autodiscover_view(&sources, endpoint, report)),
-                            ));
-                        }
+                        checks.push((
+                            check_cell("Autodiscover", None),
+                            Some(self.autodiscover_view(&sources, endpoint, report)),
+                        ));
                         for source in sources {
                             for candidate in report.candidates.iter().filter(|candidate| {
                                 candidate.source == source.id
@@ -168,7 +157,11 @@ impl State {
                     discovery_method(source) == method
                         && source_matches(self.protocol, source, report)
                         && (self.protocol != Selection::All
-                            || source.status != report::Status::Absent)
+                            || source.status != report::Status::Absent
+                            || matches!(
+                                source.kind,
+                                report::Kind::Autoconfig | report::Kind::IspDb | report::Kind::Dav
+                            ))
                 }) {
                     let candidates: Vec<_> = report
                         .candidates
@@ -233,6 +226,18 @@ impl State {
         endpoint: String,
         report: &report::Report,
     ) -> Element<'_, Message> {
+        let endpoint = if sources
+            .iter()
+            .all(|source| source.status == report::Status::Absent)
+        {
+            sources
+                .iter()
+                .max_by_key(|source| source.id)
+                .map(|source| autodiscover_location(source).to_owned())
+                .unwrap_or(endpoint)
+        } else {
+            endpoint
+        };
         let pending = self
             .pending
             .iter()
@@ -542,14 +547,18 @@ fn status_badge(status: &report::Status) -> Element<'static, Message> {
     }
 }
 
-fn autodiscover_endpoint(source: &report::Source) -> String {
-    let destination = source
+fn autodiscover_location(source: &report::Source) -> &str {
+    source
         .redirects
         .iter()
         .rev()
         .map(|redirect| redirect.to.as_str())
         .find(|destination| reqwest::Url::parse(destination).is_ok())
-        .unwrap_or(&source.location);
+        .unwrap_or(&source.location)
+}
+
+fn autodiscover_endpoint(source: &report::Source) -> String {
+    let destination = autodiscover_location(source);
     match reqwest::Url::parse(destination) {
         Ok(mut url) => {
             let _ = url.set_scheme("https");

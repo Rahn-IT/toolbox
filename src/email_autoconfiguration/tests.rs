@@ -47,6 +47,60 @@ fn assert_filter_text(state: &State, present: &[&str], absent: &[&str]) {
 }
 
 #[test]
+fn all_keeps_queried_http_urls_visible_when_nothing_was_found() {
+    let mut state = State::default();
+    let autoconfig = "https://autoconfig.example.com/mail/config-v1.1.xml";
+    let ispdb = "https://autoconfig.thunderbird.net/v1.1/example.com";
+    let dav = "https://example.com/.well-known/carddav";
+    let autodiscover = "http://autodiscover.example.com/autodiscover/autodiscover.xml";
+    state.report = Some(report::Report {
+        sources: vec![
+            filter_source(
+                1,
+                report::Kind::Autoconfig,
+                None,
+                autoconfig,
+                report::Status::Absent,
+            ),
+            filter_source(2, report::Kind::IspDb, None, ispdb, report::Status::Absent),
+            filter_source(
+                3,
+                report::Kind::Dav,
+                Some(report::Service::CardDav),
+                dav,
+                report::Status::Absent,
+            ),
+            filter_source(
+                4,
+                report::Kind::Autodiscover,
+                None,
+                autodiscover,
+                report::Status::Absent,
+            ),
+            filter_source(
+                5,
+                report::Kind::Srv,
+                Some(report::Service::Imap),
+                "_imap._tcp.example.com.",
+                report::Status::Absent,
+            ),
+        ],
+        ..Default::default()
+    });
+    assert_filter_text(
+        &state,
+        &[autoconfig, ispdb, dav, autodiscover, "Not Found"],
+        &["(_imap._tcp.example.com)"],
+    );
+    let _ = state.update(Message::ProtocolSelected(protocol::Selection::Imap));
+    assert_filter_text(
+        &state,
+        &[autoconfig, ispdb, autodiscover, "(_imap._tcp.example.com)"],
+        &[dav],
+    );
+}
+
+#[test]
 fn protocol_filter_round_trip_restores_all_compact_results() {
     let mut state = State::screenshot_fixture(false);
     assert_eq!(state.protocol, protocol::Selection::All);

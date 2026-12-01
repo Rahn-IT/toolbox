@@ -71,7 +71,19 @@ pub(crate) fn parse(text: &str) -> Result<Response, xml::Error> {
         }
         let host = xml::value(protocol, "Server");
         let port = xml::value(protocol, "Port");
-        if let (Some(host), Some(port)) = (
+        if matches!(
+            candidate.service,
+            report::Service::CalDav | report::Service::CardDav
+        ) && let Some(server) = host.as_deref().filter(|server| server.contains("://"))
+        {
+            match reqwest::Url::parse(server)
+                .ok()
+                .and_then(|url| report::Endpoint::url(url).ok())
+            {
+                Some(endpoint) => candidate.endpoint = Some(endpoint),
+                None => candidate.notes.push(invalid_url("Server", server)),
+            }
+        } else if let (Some(host), Some(port)) = (
             &host,
             port.as_deref().and_then(|value| value.parse::<u16>().ok()),
         ) {
@@ -249,6 +261,58 @@ mod tests {
         format!(
             r#"<Autodiscover xmlns="{ROOT}"><Response xmlns="{POX}"><Account>{account}</Account></Response></Autodiscover>"#
         )
+    }
+
+    #[test]
+    fn mailcow_dav_server_urls_without_port_fields_preserve_the_full_endpoint() {
+        let response = parse(&pox("<Action>settings</Action><Protocol><Type>IMAP</Type><Server>mail.example.com</Server><Port>993</Port><SSL>on</SSL></Protocol><Protocol><Type>SMTP</Type><Server>mail.example.com</Server><Port>465</Port><SSL>on</SSL></Protocol><Protocol><Type>CalDAV</Type><Server>https://mail.example.com/SOGo/dav/alice@example.com/</Server><LoginName>alice@example.com</LoginName></Protocol><Protocol><Type>CardDAV</Type><Server>https://mail.example.com/SOGo/dav/alice@example.com/</Server><LoginName>alice@example.com</LoginName></Protocol>")).unwrap();
+        let Response::Settings(values) = response else {
+            panic!("expected settings");
+        };
+        assert_eq!(values.len(), 4);
+        assert_eq!(values[2].service, report::Service::CalDav);
+        assert_eq!(values[3].service, report::Service::CardDav);
+        for candidate in &values[2..] {
+            let endpoint = candidate.endpoint.as_ref().expect("DAV URL endpoint");
+            assert_eq!(endpoint.hostname(), "mail.example.com");
+            assert_eq!(endpoint.port(), 443);
+            assert_eq!(
+                endpoint.address_url().unwrap().path(),
+                "/SOGo/dav/alice@example.com/"
+            );
+            assert_eq!(candidate.username.as_deref(), Some("alice@example.com"));
+        }
+    }
+
+    #[test]
+    fn dav_server_urls_keep_explicit_ports_and_queries_and_still_accept_host_port_pairs() {
+        let Response::Settings(values) = parse(&pox("<Action>settings</Action><Protocol><Type>CardDAV</Type><Server>https://dav.example.com:8443/address%20books/?account=alice&amp;mode=contacts</Server></Protocol><Protocol><Type>CalDAV</Type><Server>http://dav.example.com/calendar/</Server></Protocol><Protocol><Type>CardDAV</Type><Server>dav.example.com</Server><Port>8443</Port></Protocol>")).unwrap() else { panic!("expected settings"); };
+        let endpoint = values[0].endpoint.as_ref().unwrap();
+        assert_eq!(endpoint.port(), 8443);
+        let url = endpoint.address_url().unwrap();
+        assert_eq!(url.path(), "/address%20books/");
+        assert_eq!(url.query(), Some("account=alice&mode=contacts"));
+        assert_eq!(values[1].endpoint.as_ref().unwrap().port(), 80);
+        let legacy = values[2].endpoint.as_ref().unwrap();
+        assert_eq!(legacy.hostname(), "dav.example.com");
+        assert_eq!(legacy.port(), 8443);
+        assert!(legacy.address_url().is_none());
+    }
+
+    #[test]
+    fn dav_server_urls_apply_endpoint_validation_and_do_not_leak_embedded_credentials() {
+        for server in [
+            "https://alice:SERVER-SECRET@dav.example.com/dav/",
+            "ftp://dav.example.com/dav/",
+            "https://dav.example.com:0/dav/",
+            "https://dav.example.com/dav/#fragment",
+            "https://alice:SERVER-SECRET@/dav/",
+        ] {
+            let Response::Settings(values) = parse(&pox(&format!("<Action>settings</Action><Protocol><Type>CardDAV</Type><Server>{server}</Server></Protocol>"))).unwrap() else { panic!("expected settings"); };
+            assert!(values[0].endpoint.is_none(), "{server}");
+            assert!(!values[0].notes.is_empty());
+            assert!(!format!("{values:?}").contains("SERVER-SECRET"));
+        }
     }
 
     #[test]
