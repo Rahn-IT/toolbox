@@ -24,6 +24,64 @@ pub enum Progress {
     Probe(report::Probe),
 }
 
+pub(super) struct Authentication {
+    username: String,
+    password: String,
+    domains: Vec<String>,
+    sensitive: Vec<String>,
+}
+
+impl Authentication {
+    pub(super) fn new(username: String, password: String, domains: Vec<String>) -> Self {
+        let sensitive = if password.is_empty() {
+            Vec::new()
+        } else {
+            vec![
+                password.clone(),
+                base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}")),
+                encoded(&password),
+            ]
+        };
+        Self {
+            username,
+            password,
+            domains,
+            sensitive,
+        }
+    }
+
+    pub(super) fn approves(&self, url: &Url) -> bool {
+        url.scheme() == "https"
+            && !self.username.is_empty()
+            && !self.password.is_empty()
+            && url.host_str().is_some_and(|host| {
+                let host = host.trim_end_matches('.');
+                self.domains.iter().any(|domain| {
+                    host.eq_ignore_ascii_case(domain)
+                        || host
+                            .to_ascii_lowercase()
+                            .ends_with(&format!(".{}", domain.to_ascii_lowercase()))
+                })
+            })
+    }
+
+    fn approve(
+        &self,
+        request: &http::Request,
+    ) -> std::result::Result<Option<http::Approved>, http::Error> {
+        if self.approves(request.url()) {
+            http::Approved::new(
+                request.clone(),
+                self.username.clone(),
+                self.password.clone(),
+            )
+            .map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Pending {
     pub(super) id: u64,
@@ -48,9 +106,6 @@ impl Pending {
     }
     pub(super) fn name(&self) -> String {
         self.kind.label().into()
-    }
-    pub(super) fn mailbox(&self) -> Option<&str> {
-        self.mailbox.as_deref()
     }
 }
 
@@ -325,7 +380,6 @@ async fn dns_phase(
     target: &input::Target,
     server: std::result::Result<std::net::SocketAddr, String>,
     cancel: &CancellationToken,
-    deadline: Instant,
     updates: &tokio::sync::mpsc::Sender<Progress>,
 ) -> Vec<Option<dns::Answer>> {
     let queries = queries(target);
@@ -363,7 +417,7 @@ async fn dns_phase(
         let next = tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
-            next = tokio::time::timeout_at(deadline, pending.next()) => next.ok().flatten(),
+            next = pending.next() => next,
         };
         let Some((index, answer)) = next else {
             break;
@@ -382,6 +436,7 @@ pub(super) async fn run(
     target: input::Target,
     cancel: CancellationToken,
     updates: tokio::sync::mpsc::Sender<Progress>,
+    authentication: Authentication,
 ) -> Result {
     let deadline = Instant::now() + Duration::from_secs(90);
     let queries = queries(&target);
@@ -391,7 +446,7 @@ pub(super) async fn run(
         _ = cancel.cancelled() => Err("Cancelled".into()),
         server = crate::dns::configured_server() => server.and_then(|server| server.ok_or_else(|| "No configured DNS server".into())),
     };
-    let answers = dns_phase(&target, server, &cancel, deadline, &updates).await;
+    let answers = dns_phase(&target, server, &cancel, &updates).await;
     let (mut result, services) = dns_result(&queries, &answers);
     for source in &mut result.report.sources {
         if source.status == report::Status::Checking {
@@ -581,7 +636,15 @@ pub(super) async fn run(
                 break;
             };
             let allowance = allowances.get(index).copied().unwrap_or(0);
-            active.push(run_job(index, job, &target, &cancel, deadline, allowance));
+            active.push(run_job(
+                index,
+                job,
+                &target,
+                &cancel,
+                deadline,
+                allowance,
+                Some(&authentication),
+            ));
         }
         result = base.clone();
         // Source order keeps admission limits and IDs stable as replies arrive.
@@ -650,6 +713,7 @@ async fn run_job(
     cancel: &CancellationToken,
     deadline: Instant,
     allowance: usize,
+    authentication: Option<&Authentication>,
 ) -> (usize, Result) {
     let branch = async {
         if allowance == 0 {
@@ -678,9 +742,19 @@ async fn run_job(
             };
         }
         let mut fallback = job.source.clone();
-        let branch =
-            tokio::time::timeout_at(deadline, follow(job, target, cancel, allowance, None, &[]))
-                .await;
+        let branch = tokio::time::timeout_at(
+            deadline,
+            follow(
+                job,
+                target,
+                cancel,
+                allowance,
+                None,
+                authentication.map_or(&[], |auth| auth.sensitive.as_slice()),
+                authentication,
+            ),
+        )
+        .await;
         match branch {
             Ok(branch) => branch,
             Err(_) => {
@@ -707,6 +781,7 @@ pub(super) async fn retry(
     password: String,
     cancel: CancellationToken,
     known: Vec<report::Probe>,
+    authentication: Authentication,
 ) -> Result {
     let sensitive = vec![
         password.clone(),
@@ -722,7 +797,7 @@ pub(super) async fn retry(
     source.redirects = pending.redirects.clone();
     source
         .details
-        .push("Authenticated attempt approved for this request only".into());
+        .push("Authenticated attempt approved for this destination domain".into());
     let target = pending
         .mailbox
         .as_deref()
@@ -766,7 +841,15 @@ pub(super) async fn retry(
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut result = match tokio::time::timeout_at(
         deadline,
-        follow(job, &target, &cancel, 6, Some(approval), &sensitive),
+        follow(
+            job,
+            &target,
+            &cancel,
+            6,
+            Some(approval),
+            &sensitive,
+            Some(&authentication),
+        ),
     )
     .await
     {
@@ -867,6 +950,7 @@ async fn follow(
     allowance: usize,
     mut approval: Option<http::Approved>,
     sensitive: &[String],
+    authentication: Option<&Authentication>,
 ) -> Result {
     let mut result = Result::default();
     let Some(mut request) = job.request.take() else {
@@ -883,6 +967,17 @@ async fn follow(
         )) {
             job.source.status = report::Status::Failed("Discovery redirect loop".into());
             break;
+        }
+        if approval.is_none()
+            && let Some(authentication) = authentication
+        {
+            match authentication.approve(&request) {
+                Ok(approved) => approval = approved,
+                Err(error) => {
+                    job.source.status = report::Status::Failed(error.to_string());
+                    break;
+                }
+            }
         }
         let authenticated = approval.is_some();
         let response = if let Some(approval) = approval.take() {
@@ -1305,6 +1400,50 @@ fn guesses(target: &input::Target, next: &mut u64, report: &mut report::Report) 
 mod tests {
     use super::*;
 
+    #[test]
+    fn domain_approval_authenticates_initial_requests_and_rechecks_each_destination() {
+        let auth = Authentication::new(
+            "alice@example.com".into(),
+            "test-password".into(),
+            vec!["example.com".into()],
+        );
+        for destination in [
+            "https://example.com/autodiscover/autodiscover.xml",
+            "https://autoconfig.example.com/mail/config-v1.1.xml",
+            "https://DAV.EXAMPLE.COM:8443/calendar",
+            "https://example.com./dav",
+        ] {
+            let request =
+                http::Request::new(Url::parse(destination).unwrap(), Method::GET, None).unwrap();
+            assert!(auth.approve(&request).unwrap().is_some(), "{destination}");
+        }
+        for destination in [
+            "http://autoconfig.example.com/config.xml",
+            "https://example.com.evil.test/dav",
+            "https://notexample.com/dav",
+            "https://other.test/dav",
+        ] {
+            let request =
+                http::Request::new(Url::parse(destination).unwrap(), Method::GET, None).unwrap();
+            assert!(auth.approve(&request).unwrap().is_none(), "{destination}");
+        }
+        let request = http::Request::new(
+            Url::parse("https://example.com/dav").unwrap(),
+            Method::GET,
+            None,
+        )
+        .unwrap();
+        let missing_password = Authentication::new(
+            "alice@example.com".into(),
+            String::new(),
+            vec!["example.com".into()],
+        );
+        assert!(missing_password.approve(&request).unwrap().is_none());
+        let missing_username =
+            Authentication::new(String::new(), "password".into(), vec!["example.com".into()]);
+        assert!(missing_username.approve(&request).unwrap().is_none());
+    }
+
     #[tokio::test]
     async fn autoconfig_http_waits_for_matching_https_outcome_and_never_runs_on_success() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1373,6 +1512,7 @@ mod tests {
                         &CancellationToken::new(),
                         Instant::now() + Duration::from_secs(3),
                         6,
+                        None,
                     )
                     .await;
                     result
@@ -1486,7 +1626,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn all_dns_checks_start_together_and_fast_reply_is_published_before_slow_reply() {
+    async fn dns_checks_queue_together_and_fast_reply_is_published_before_slow_reply() {
         use hickory_client::proto::op::{Message, MessageType};
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let server = socket.local_addr().unwrap();
@@ -1495,9 +1635,8 @@ mod tests {
         let responder = tokio::spawn(async move {
             let mut requests = Vec::new();
             let mut bytes = [0; 4096];
-            // No reply is sent until all eleven SRV and five auxiliary queries
-            // arrive. A concurrency limit below fifteen cannot pass this barrier.
-            while requests.len() < 15 {
+            // Four queries may be in flight while the remaining checks queue.
+            while requests.len() < 4 {
                 let (size, peer) = socket.recv_from(&mut bytes).await.unwrap();
                 requests.push((Message::from_vec(&bytes[..size]).unwrap(), peer));
             }
@@ -1525,20 +1664,21 @@ mod tests {
                     .await
                     .unwrap();
             }
+            for _ in 4..15 {
+                let (size, peer) = socket.recv_from(&mut bytes).await.unwrap();
+                let mut message = Message::from_vec(&bytes[..size]).unwrap();
+                message.set_message_type(MessageType::Response);
+                socket
+                    .send_to(&message.to_vec().unwrap(), peer)
+                    .await
+                    .unwrap();
+            }
         });
         let target = input::Target::parse("example.test").unwrap();
         let cancel = CancellationToken::new();
         let (updates, mut receiver) = tokio::sync::mpsc::channel(32);
-        let worker = tokio::spawn(async move {
-            dns_phase(
-                &target,
-                Ok(server),
-                &cancel,
-                Instant::now() + Duration::from_secs(5),
-                &updates,
-            )
-            .await
-        });
+        let worker =
+            tokio::spawn(async move { dns_phase(&target, Ok(server), &cancel, &updates).await });
         tokio::time::timeout(Duration::from_secs(2), started)
             .await
             .unwrap()
@@ -1680,6 +1820,7 @@ mod tests {
             6,
             None,
             &[],
+            None,
         )
         .await;
         assert_eq!(result.report.sources.len(), 1);
@@ -1762,7 +1903,7 @@ mod tests {
             kind,
             mailbox: target.mailbox().map(str::to_owned),
         };
-        let result = follow(job, &target, &CancellationToken::new(), 6, None, &[]).await;
+        let result = follow(job, &target, &CancellationToken::new(), 6, None, &[], None).await;
         assert_eq!(result.report.sources[0].redirects.len(), 1);
         assert!(matches!(
             result.report.sources[0].status,
@@ -1804,6 +1945,7 @@ mod tests {
             6,
             None,
             &["password".into()],
+            None,
         )
         .await;
         assert_eq!(result.report.sources[0].status, report::Status::Found);

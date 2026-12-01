@@ -148,7 +148,14 @@ impl State {
             redirects: vec![],
         });
         if approval {
-            let _ = state.update(super::Message::ShowApproval(32));
+            state.report.as_mut().unwrap().candidates.clear();
+            state
+                .report
+                .as_mut()
+                .unwrap()
+                .sources
+                .retain(|source| source.id == 2);
+            let _ = state.update(super::Message::PasswordEdited("fixture-password".into()));
         }
         state
     }

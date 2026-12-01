@@ -2,7 +2,7 @@
 
 use iced::{Font, alignment::Vertical};
 
-fn main() -> Result<(), iced::Error> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     use tab_manager::TabManager;
 
     #[cfg(windows)]
@@ -13,8 +13,9 @@ fn main() -> Result<(), iced::Error> {
     }
 
     install_tls_provider();
+    dns::start_worker()?;
 
-    iced::application(TabManager::default, TabManager::update, TabManager::view)
+    let result = iced::application(TabManager::default, TabManager::update, TabManager::view)
         .title("Rahn-IT Toolbox")
         .window(iced::window::Settings {
             size: (1400.0, 850.0).into(),
@@ -23,7 +24,10 @@ fn main() -> Result<(), iced::Error> {
             ..Default::default()
         })
         .subscription(TabManager::subscription)
-        .run()
+        .run();
+    dns::shutdown_worker();
+    result?;
+    Ok(())
 }
 
 fn install_tls_provider() {

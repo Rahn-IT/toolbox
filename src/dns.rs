@@ -19,9 +19,30 @@ use hickory_client::{
     },
 };
 use tokio_rustls::rustls;
+use tokio_util::task::AbortOnDropHandle;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) mod dnssec;
+mod worker;
+
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
+pub(crate) enum Error {
+    #[error("Timed out")]
+    Timeout,
+    #[error("DNS worker unavailable")]
+    Unavailable,
+    #[error("Could not start DNS worker: {0}")]
+    Worker(String),
+    #[error("{0}")]
+    Transport(String),
+}
+
+pub(crate) fn start_worker() -> Result<(), Error> {
+    worker::start()
+}
+pub(crate) fn shutdown_worker() {
+    worker::shutdown();
+}
 
 pub(crate) async fn system_lookup(host: String) -> Result<Vec<IpAddr>, String> {
     let lookup = tokio::time::timeout(TIMEOUT, tokio::net::lookup_host((host.as_str(), 0))).await;
@@ -81,7 +102,7 @@ impl Server {
         self,
         name: Name,
         record_type: RecordType,
-    ) -> Result<DnsResponse, String> {
+    ) -> Result<DnsResponse, Error> {
         let mut request = Message::new();
         let mut edns = hickory_client::proto::op::Edns::new();
         edns.set_dnssec_ok(true);
@@ -89,9 +110,7 @@ impl Server {
             .add_query(Query::query(name, record_type))
             .set_recursion_desired(true)
             .set_edns(edns);
-        tokio::time::timeout(TIMEOUT, self.exchange(request))
-            .await
-            .map_err(|_| "Timed out".to_owned())?
+        worker::request(self.address(), self.exchange(request)).await
     }
 
     pub(crate) async fn query(
@@ -99,24 +118,28 @@ impl Server {
         name: Name,
         record_type: RecordType,
         recursive: bool,
-    ) -> Result<DnsResponse, String> {
+    ) -> Result<DnsResponse, Error> {
         let mut request = Message::new();
         request
             .add_query(Query::query(name, record_type))
             .set_recursion_desired(recursive);
 
-        tokio::time::timeout(TIMEOUT, self.exchange(request))
-            .await
-            .map_err(|_| "Timed out".to_owned())?
+        worker::request(self.address(), self.exchange(request)).await
     }
 
-    async fn exchange(self, request: Message) -> Result<DnsResponse, String> {
+    fn address(self) -> SocketAddr {
+        match self {
+            Self::Plain(address) | Self::Https(address, _) => address,
+        }
+    }
+
+    async fn exchange(self, request: Message) -> Result<DnsResponse, Error> {
         let provider = TokioRuntimeProvider::default();
         match self {
             Self::Plain(address) => {
                 let stream = UdpClientStream::builder(address, provider.clone()).build();
                 let (client, background) = Client::connect(stream).await.map_err(error_text)?;
-                tokio::spawn(background);
+                let _udp_driver = AbortOnDropHandle::new(tokio::spawn(background));
                 let response = answer(&client, request.clone()).await?;
                 if !response.truncated() {
                     return Ok(response);
@@ -126,7 +149,7 @@ impl Server {
                 let (client, background) = Client::new(stream, handle, None)
                     .await
                     .map_err(error_text)?;
-                tokio::spawn(background);
+                let _tcp_driver = AbortOnDropHandle::new(tokio::spawn(background));
                 answer(&client, request).await
             }
             Self::Https(address, hostname) => {
@@ -141,24 +164,28 @@ impl Server {
                 let stream = HttpsClientStreamBuilder::with_client_config(Arc::new(tls), provider)
                     .build(address, hostname.into(), "/dns-query".into());
                 let (client, background) = Client::connect(stream).await.map_err(error_text)?;
-                tokio::spawn(background);
+                let _https_driver = AbortOnDropHandle::new(tokio::spawn(background));
                 answer(&client, request).await
             }
         }
     }
 }
 
-async fn answer(client: &Client, request: Message) -> Result<DnsResponse, String> {
+async fn answer(client: &Client, request: Message) -> Result<DnsResponse, Error> {
     client
         .send(request)
         .next()
         .await
-        .ok_or_else(|| "DNS server returned no response".to_owned())?
+        .ok_or_else(|| Error::Transport("DNS server returned no response".to_owned()))?
         .map_err(error_text)
 }
 
-fn error_text(error: hickory_client::proto::ProtoError) -> String {
-    error.to_string()
+fn error_text(error: hickory_client::proto::ProtoError) -> Error {
+    if matches!(error.kind(), hickory_client::proto::ProtoErrorKind::Timeout) {
+        Error::Timeout
+    } else {
+        Error::Transport(error.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -166,6 +193,19 @@ mod tests {
     use super::*;
     use hickory_client::proto::op::{MessageType, ResponseCode};
     use tokio::net::UdpSocket;
+
+    #[tokio::test]
+    async fn worker_returns_a_typed_timeout_when_dns_does_not_reply() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let result = Server::Plain(socket.local_addr().unwrap())
+            .query(
+                Name::from_ascii("example.test.").unwrap(),
+                RecordType::A,
+                true,
+            )
+            .await;
+        assert!(matches!(result, Err(Error::Timeout)));
+    }
 
     #[tokio::test]
     async fn direct_lookup_uses_the_selected_server_without_recursion() {

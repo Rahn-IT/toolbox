@@ -102,7 +102,7 @@ impl Request {
 }
 
 impl Approved {
-    // The parent consumes a matching pending challenge before calling this.
+    // The caller must authorize this destination before constructing credentials.
     pub(super) fn new(request: Request, username: String, password: String) -> Result<Self, Error> {
         if request.url.scheme() != "https" {
             return Err(Error::PlaintextCredentials);

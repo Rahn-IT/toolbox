@@ -95,6 +95,7 @@ impl ConfiguredReport {
 #[derive(Clone)]
 struct Bounded {
     client: Client<TokioRuntimeProvider>,
+    address: SocketAddr,
     tcp_fallback: Option<SocketAddr>,
     deadline: Instant,
     queries: Arc<AtomicUsize>,
@@ -168,9 +169,20 @@ impl DnsHandle for Bounded {
             .enable_dnssec();
         let session = self.clone();
         Box::pin(stream::once(async move {
-            timeout_at(session.deadline, session.exchange(request))
-                .await
-                .map_err(|_| NetError::from("DNSSEC query timed out"))?
+            super::worker::request(session.address, async move {
+                session
+                    .exchange(request)
+                    .await
+                    .map_err(|error| match error {
+                        NetError::Timeout => super::Error::Timeout,
+                        error => super::Error::Transport(error.to_string()),
+                    })
+            })
+            .await
+            .map_err(|error| match error {
+                super::Error::Timeout => NetError::Timeout,
+                error => NetError::from(error.to_string()),
+            })
         }))
     }
 }
@@ -204,6 +216,7 @@ impl Session {
                     tokio::spawn(driver),
                     deadline,
                     Some(address),
+                    address,
                 ))
             }
             Server::Https(address, hostname) => {
@@ -233,7 +246,13 @@ impl Session {
         .map_err(|_| "DNSSEC connection timed out".to_owned())?
         .map_err(|error| error.to_string())?;
         let (client, driver) = Client::from_sender(stream);
-        Ok(Self::new(client, tokio::spawn(driver), deadline, None))
+        Ok(Self::new(
+            client,
+            tokio::spawn(driver),
+            deadline,
+            None,
+            address,
+        ))
     }
 
     fn new(
@@ -241,9 +260,11 @@ impl Session {
         driver: tokio::task::JoinHandle<()>,
         deadline: Instant,
         tcp_fallback: Option<SocketAddr>,
+        address: SocketAddr,
     ) -> Self {
         let validator = DnssecDnsHandle::new(Bounded {
             client,
+            address,
             tcp_fallback,
             deadline,
             queries: Arc::new(AtomicUsize::new(0)),

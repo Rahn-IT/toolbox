@@ -1,6 +1,6 @@
 use iced::{
     Alignment, Element, Length,
-    widget::{button, column, container, row, scrollable, stack, text, text_input},
+    widget::{button, column, container, row, scrollable, text, text_input},
 };
 
 use super::{Message, State, report};
@@ -8,7 +8,7 @@ use crate::analyse_connection::check_view;
 
 impl State {
     pub fn view(&self) -> Element<'_, Message> {
-        let editable = !self.running && self.authenticating.is_none() && self.dialog.is_none();
+        let editable = !self.running && self.authenticating.is_none();
         let submit = (editable && !self.input.trim().is_empty()).then_some(Message::Discover);
         let form = column![
             column![
@@ -26,7 +26,7 @@ impl State {
                     text("Password"),
                     text_input("Password", self.secret.as_str())
                         .secure(true)
-                        .on_input_maybe(self.dialog.is_none().then_some(Message::PasswordEdited))
+                        .on_input_maybe(editable.then_some(Message::PasswordEdited))
                         .padding([12, 16])
                         .style(crate::rounded_input_style),
                 ]
@@ -74,14 +74,32 @@ impl State {
                 if method == 4 {
                     let mut endpoints =
                         std::collections::BTreeMap::<String, Vec<&report::Source>>::new();
-                    for source in report.sources.iter().filter(|source| {
-                        source.kind == report::Kind::Autodiscover
-                            && source.status != report::Status::Absent
-                    }) {
+                    for source in report
+                        .sources
+                        .iter()
+                        .filter(|source| source.kind == report::Kind::Autodiscover)
+                    {
                         endpoints
                             .entry(autodiscover_endpoint(source))
                             .or_default()
                             .push(source);
+                    }
+                    if endpoints.is_empty() {
+                        if let Some(table) = check_view::table_cells(
+                            title,
+                            None,
+                            240.0,
+                            [(
+                                check_cell("", None),
+                                Some(if self.running {
+                                    check_view::checking()
+                                } else {
+                                    check_view::neutral_badge("Nothing Found")
+                                }),
+                            )],
+                        ) {
+                            content = content.push(table);
+                        }
                     }
                     for (endpoint, sources) in endpoints {
                         let hostname = reqwest::Url::parse(&endpoint)
@@ -89,10 +107,20 @@ impl State {
                             .and_then(|url| url.host_str().map(str::to_owned))
                             .unwrap_or_else(|| endpoint.clone());
                         let mut checks = Vec::new();
-                        checks.push((
-                            check_cell("Autodiscover", None),
-                            Some(self.autodiscover_view(&sources, endpoint)),
-                        ));
+                        if sources
+                            .iter()
+                            .all(|source| source.status == report::Status::Absent)
+                        {
+                            checks.push((
+                                check_cell("", None),
+                                Some(check_view::neutral_badge("Nothing Found")),
+                            ));
+                        } else {
+                            checks.push((
+                                check_cell("Autodiscover", None),
+                                Some(self.autodiscover_view(&sources, endpoint)),
+                            ));
+                        }
                         for source in sources {
                             for candidate in report
                                 .candidates
@@ -136,19 +164,35 @@ impl State {
                         );
                     if source_row {
                         checks.push((
-                            check_cell(source_label(source), srv_tls(source).then_some("TLS")),
+                            source_check_cell(
+                                source_label(source),
+                                srv_tls(source).then_some("TLS"),
+                                source,
+                            ),
                             Some(self.source_view(source)),
                         ));
                     }
                     for candidate in candidates {
                         checks.push((
-                            check_cell(
+                            source_check_cell(
                                 candidate_label(candidate, source),
                                 transport_label(candidate, source),
+                                source,
                             ),
                             self.candidate_view(candidate, report),
                         ));
                     }
+                }
+                checks.retain(|(_, result)| result.is_some());
+                if checks.is_empty() {
+                    checks.push((
+                        check_cell("", None),
+                        Some(if self.running {
+                            check_view::checking()
+                        } else {
+                            check_view::neutral_badge("Nothing Found")
+                        }),
+                    ));
                 }
                 if let Some(table) = check_view::table_cells(title, None, 240.0, checks) {
                     content = content.push(table);
@@ -157,10 +201,7 @@ impl State {
         }
         let base =
             scrollable(container(content).width(Length::Fill).padding(24)).height(Length::Fill);
-        match &self.dialog {
-            Some(dialog) => stack![base, dialog.view(&self.secret)].into(),
-            None => base.into(),
-        }
+        base.into()
     }
 
     fn autodiscover_view(
@@ -200,12 +241,13 @@ impl State {
             .align_y(Alignment::Center);
         if let Some(pending) = pending {
             content = content.push(
-                button("Send credentials…").on_press_maybe(
+                button("Approve domain").on_press_maybe(
                     (!self.running
-                        && self.dialog.is_none()
+                        && !self.secret.as_str().is_empty()
+                        && !self.login_username().is_empty()
                         && self.authenticating.is_none()
                         && self.approvals < 32)
-                        .then_some(Message::ShowApproval(pending.id)),
+                        .then_some(Message::Approve(self.run, pending.id)),
                 ),
             );
         }
@@ -237,7 +279,7 @@ impl State {
                 .map(String::as_str)
                 .unwrap_or("")
         } else {
-            &source.location
+            pending.map_or(source.location.as_str(), |pending| pending.url().as_str())
         };
         if source.kind == report::Kind::Srv && location.is_empty() {
             return badge;
@@ -247,12 +289,13 @@ impl State {
             .align_y(Alignment::Center);
         if let Some(pending) = pending {
             content = content.push(
-                button("Send credentials…").on_press_maybe(
+                button("Approve domain").on_press_maybe(
                     (!self.running
-                        && self.dialog.is_none()
+                        && !self.secret.as_str().is_empty()
+                        && !self.login_username().is_empty()
                         && self.authenticating.is_none()
                         && self.approvals < 32)
-                        .then_some(Message::ShowApproval(pending.id)),
+                        .then_some(Message::Approve(self.run, pending.id)),
                 ),
             );
         }
@@ -264,14 +307,40 @@ impl State {
         candidate: &'a report::Candidate,
         report: &'a report::Report,
     ) -> Option<Element<'a, Message>> {
-        let endpoint = candidate.endpoint.as_ref()?.to_string();
-        let autodiscover = report.sources.iter().any(|source| {
-            source.id == candidate.source && source.kind == report::Kind::Autodiscover
+        let endpoint = candidate.endpoint.as_ref()?;
+        let address = row![
+            text(endpoint.hostname()),
+            check_view::neutral_badge(endpoint.port().to_string()),
+            endpoint
+                .address_url()
+                .filter(|url| url.path() != "/" || url.query().is_some())
+                .map(|url| {
+                    text(match url.query() {
+                        Some(query) => format!("{}?{query}", url.path()),
+                        None => url.path().to_owned(),
+                    })
+                    .size(14)
+                }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::FillPortion(2));
+        let xml_configuration = report.sources.iter().any(|source| {
+            source.id == candidate.source
+                && matches!(
+                    source.kind,
+                    report::Kind::Autodiscover | report::Kind::Autoconfig | report::Kind::IspDb
+                )
         });
-        let mut settings = if autodiscover {
+        let mut settings = if xml_configuration {
             Vec::new()
         } else {
-            candidate.socket_types.clone()
+            candidate
+                .socket_types
+                .iter()
+                .filter(|mode| !mode.trim().to_ascii_lowercase().starts_with("implicit tls"))
+                .cloned()
+                .collect()
         };
         if candidate
             .endpoint
@@ -282,7 +351,7 @@ impl State {
             settings.push("HTTP".into());
         }
         if let Some(username) = &candidate.username
-            && !autodiscover
+            && !xml_configuration
         {
             settings.push(username.clone());
         }
@@ -323,8 +392,14 @@ impl State {
             summary
         };
         let content = row![
-            text(endpoint).width(Length::FillPortion(2)),
+            address,
             text(summary).size(14).width(Length::FillPortion(2)),
+            report
+                .sources
+                .iter()
+                .find(|source| source.id == candidate.source)
+                .filter(|source| nonstandard_port(candidate, source))
+                .map(|_| check_view::warning_badge("Non-Standard Port")),
             status,
         ]
         .spacing(12)
@@ -475,13 +550,48 @@ fn transport_label(candidate: &report::Candidate, source: &report::Source) -> Op
     }
 }
 
-fn check_cell<'a>(label: &'a str, transport: Option<&'static str>) -> Element<'a, Message> {
-    row![
+fn nonstandard_port(candidate: &report::Candidate, source: &report::Source) -> bool {
+    let Some(endpoint) = &candidate.endpoint else {
+        return false;
+    };
+    let implicit = transport_label(candidate, source) == Some("TLS");
+    let standard = match candidate.service {
+        report::Service::Imap => endpoint.port() == if implicit { 993 } else { 143 },
+        report::Service::Pop3 => endpoint.port() == if implicit { 995 } else { 110 },
+        report::Service::Smtp if implicit => endpoint.port() == 465,
+        report::Service::Smtp => matches!(endpoint.port(), 25 | 587),
+        report::Service::CalDav
+        | report::Service::CardDav
+        | report::Service::ActiveSync
+        | report::Service::Ews => endpoint.port() == if implicit { 443 } else { 80 },
+        report::Service::Other(_) => return false,
+    };
+    !standard
+}
+
+fn source_check_cell<'a>(
+    label: &'a str,
+    transport: Option<&'static str>,
+    source: &report::Source,
+) -> Element<'a, Message> {
+    if source.kind != report::Kind::Srv || source.name.contains("TXT") {
+        return check_cell(label, transport);
+    }
+    column![
         text(label),
-        transport.map(|label| check_view::badge(label, true))
+        text(format!("({})", source.location.trim_end_matches('.'))).size(14),
+        transport.map(|label| check_view::badge(label, true)),
     ]
-    .spacing(8)
-    .align_y(Alignment::Center)
+    .spacing(4)
+    .into()
+}
+
+fn check_cell<'a>(label: &'a str, transport: Option<&'static str>) -> Element<'a, Message> {
+    column![
+        text(label),
+        transport.map(|label| check_view::badge(label, true)),
+    ]
+    .spacing(4)
     .into()
 }
 
@@ -504,10 +614,18 @@ mod tests {
         assert_eq!(candidate_label(&candidate, &source), "IMAP");
         assert!(!candidate_tls(&candidate, &source));
         candidate.socket_types = vec!["SSL".into()];
+        candidate.endpoint = Some(report::Endpoint::host("mail.example.com", 993).unwrap());
+        assert!(!nonstandard_port(&candidate, &source));
+        candidate.endpoint = Some(report::Endpoint::host("mail.example.com", 1993).unwrap());
+        assert!(nonstandard_port(&candidate, &source));
         assert_eq!(candidate_label(&candidate, &source), "IMAPS");
         assert!(candidate_tls(&candidate, &source));
         assert_eq!(transport_label(&candidate, &source), Some("TLS"));
         candidate.socket_types = vec!["STARTTLS".into()];
+        candidate.endpoint = Some(report::Endpoint::host("mail.example.com", 143).unwrap());
+        assert!(!nonstandard_port(&candidate, &source));
+        candidate.endpoint = Some(report::Endpoint::host("mail.example.com", 993).unwrap());
+        assert!(nonstandard_port(&candidate, &source));
         assert_eq!(candidate_label(&candidate, &source), "IMAP");
         assert!(candidate_tls(&candidate, &source));
         assert_eq!(

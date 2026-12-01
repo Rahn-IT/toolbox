@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn discovery_seeds_domain_approval_and_reuses_supplied_password() {
+    let mut state = State::default();
+    let _ = state.update(Message::InputEdited("alice@example.com".into()));
+    let _ = state.update(Message::PasswordEdited("test-password".into()));
+    let _ = state.update(Message::Discover);
+    assert_eq!(state.approved_domains, ["example.com"]);
+    let _ = state.update(Message::Finished(state.run, discovery::Result::default()));
+    let _ = state.update(Message::Discover);
+    assert_eq!(state.approved_domains, ["example.com"]);
+    assert_eq!(state.secret.as_str(), "test-password");
+    let _ = state.update(Message::Finished(state.run, discovery::Result::default()));
+    let _ = state.update(Message::InputEdited("alice@other.test".into()));
+    assert!(state.approved_domains.is_empty());
+    assert!(state.secret.as_str().is_empty());
+}
+
+#[test]
 fn completed_results_hide_unusable_and_unchecked_endpoints() {
     let mut state = State::screenshot_fixture(false);
     let report = state.report.as_mut().unwrap();
@@ -168,17 +185,14 @@ fn missing_password_keeps_named_check_and_destination_visible() {
 }
 
 #[test]
-fn opening_and_cancelling_overlay_does_not_consume_request() {
+fn missing_password_does_not_approve_domain() {
     let mut state = State::screenshot_fixture(false);
-    let _ = state.update(Message::ShowApproval(32));
-    assert!(state.dialog.is_some());
     assert_eq!(state.pending.len(), 1);
     assert_eq!(state.approvals, 0);
     let _ = state.update(Message::Approve(state.run, 32));
     assert_eq!(state.pending.len(), 1, "missing password must not approve");
-    let _ = state.update(Message::CloseApproval);
-    assert!(state.dialog.is_none());
     assert_eq!(state.pending.len(), 1);
+    assert!(state.approved_domains.is_empty());
 }
 
 #[test]
@@ -187,19 +201,13 @@ fn password_entry_alone_never_consumes_or_sends_pending_request() {
     let _ = state.update(Message::PasswordEdited("fake-test-password".into()));
     assert_eq!(state.pending.len(), 1);
     assert!(state.authenticating.is_none());
-    let _ = state.update(Message::Approve(state.run, 32));
-    assert_eq!(
-        state.pending.len(),
-        1,
-        "approval requires the displayed overlay"
-    );
+    assert!(state.approved_domains.is_empty());
 }
 
 #[test]
 fn exact_request_approval_is_consumed_once_and_stale_identity_is_rejected() {
     let mut state = State::screenshot_fixture(false);
     let _ = state.update(Message::PasswordEdited("fake-test-password".into()));
-    let _ = state.update(Message::ShowApproval(32));
     let _ = state.update(Message::Approve(state.run + 1, 32));
     assert_eq!(state.pending.len(), 1);
     let _ = state.update(Message::Approve(state.run, 33));
@@ -208,16 +216,15 @@ fn exact_request_approval_is_consumed_once_and_stale_identity_is_rejected() {
     assert!(state.pending.is_empty());
     assert_eq!(state.approvals, 1);
     assert_eq!(state.authenticating, Some(32));
+    assert_eq!(state.approved_domains, ["autodiscover.example.com"]);
     let _ = state.update(Message::Approve(state.run, 32));
     assert_eq!(state.approvals, 1);
 }
 
 #[test]
-fn changing_username_invalidates_dialog_and_cancel_drops_secret_and_late_results() {
+fn cancel_drops_secret_and_late_results() {
     let mut state = State::screenshot_fixture(false);
-    let _ = state.update(Message::ShowApproval(32));
     let _ = state.update(Message::UsernameEdited("other@example.com".into()));
-    assert!(state.dialog.is_none());
     let _ = state.update(Message::PasswordEdited("fake-test-password".into()));
     let old_run = state.run;
     state.cancel();
@@ -227,4 +234,33 @@ fn changing_username_invalidates_dialog_and_cancel_drops_secret_and_late_results
     let count = state.report.as_ref().unwrap().sources.len();
     let _ = state.update(Message::Retried(old_run, 32, discovery::Result::default()));
     assert_eq!(state.report.as_ref().unwrap().sources.len(), count);
+}
+
+#[test]
+fn one_domain_approval_retries_other_pending_checks_without_approving_other_domains() {
+    let mut state = State::screenshot_fixture(false);
+    let mut same_domain = state.pending[0].clone();
+    same_domain.id = 48;
+    let mut other_domain = same_domain.clone();
+    other_domain.id = 64;
+    other_domain.request = http::Request::new(
+        reqwest::Url::parse("https://other.test/autodiscover/autodiscover.xml").unwrap(),
+        reqwest::Method::GET,
+        None,
+    )
+    .unwrap();
+    let _ = state.update(Message::PasswordEdited("fake-test-password".into()));
+    let _ = state.update(Message::Approve(state.run, 32));
+    let _ = state.update(Message::Retried(
+        state.run,
+        32,
+        discovery::Result {
+            report: report::Report::default(),
+            pending: vec![same_domain, other_domain],
+        },
+    ));
+    assert_eq!(state.authenticating, Some(48));
+    assert_eq!(state.pending.len(), 1);
+    assert_eq!(state.pending[0].id, 64);
+    assert_eq!(state.approved_domains, ["autodiscover.example.com"]);
 }

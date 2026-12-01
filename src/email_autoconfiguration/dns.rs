@@ -56,7 +56,7 @@ pub(super) async fn lookup(
         let response = match response {
             Ok(response) => response,
             Err(error) => {
-                answer.status = Status::Failed(error);
+                answer.status = Status::Failed(error.to_string());
                 return answer;
             }
         };

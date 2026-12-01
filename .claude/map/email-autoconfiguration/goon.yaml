@@ -1,5 +1,5 @@
 project: Toolbox
-description: Email autoconfiguration discovery module with explicit credential approval and TCP reachability
+description: Email autoconfiguration discovery with domain credential approval, TCP reachability, and shared DNS worker
 repo: Rahn-IT/toolbox
 default_branch: master
 milestone: none
@@ -42,6 +42,7 @@ workflow:
   - Track phases locally; user declined GitHub tracking.
   - Commit unrelated existing changes before implementation when present; initial tree was clean.
   - User approved roxmltree or quick-xml; plan selects roxmltree 0.20.
-  - No credential request without exact-request approval from the module overlay.
+  - Mail domain and subdomains are approved by default; external domains use a single row button, with no overlay. Credentials require verified HTTPS.
+  - Shared direct DNS worker owns per-query timeouts and rate limiting; async helpers hide mpsc and oneshot handling.
   - No README changes or unrelated refactors.
   - Preserve single executable distribution and Rust implementation.

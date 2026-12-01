@@ -77,7 +77,7 @@ fn generate_connection_screenshots() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-#[ignore = "Generates isolated email discovery and approval screenshots"]
+#[ignore = "Generates isolated email discovery and domain approval screenshots"]
 fn generate_email_autoconfiguration_screenshots() -> Result<(), Box<dyn std::error::Error>> {
     use crate::email_autoconfiguration::State;
     render_screens([

@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeSet,
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
-    time::Duration,
 };
 
 use futures_util::future::join_all;
@@ -90,9 +89,7 @@ pub(in crate::analyse_connection) async fn public(
 }
 
 pub(super) async fn authoritative(name: Name) -> Result<DnsReport, String> {
-    tokio::time::timeout(Duration::from_secs(15), authoritative_lookup(&name))
-        .await
-        .map_err(|_| "Authoritative lookup timed out".to_owned())?
+    authoritative_lookup(&name).await
 }
 
 type AddressResponses = [Result<DnsResponse, String>; 2];
@@ -127,22 +124,22 @@ async fn address_queries(server: Server, name: &Name, recursive: bool) -> Addres
         server.query(name.clone(), RecordType::A, recursive),
         server.query(name.clone(), RecordType::AAAA, recursive),
     );
-    [ipv4, ipv6]
+    [
+        ipv4.map_err(|error| error.to_string()),
+        ipv6.map_err(|error| error.to_string()),
+    ]
 }
 
 async fn resolver_lookup(server: Server, name: &Name) -> Result<DnsReport, String> {
-    tokio::time::timeout(Duration::from_secs(12), async {
-        let replies = address_queries(server, name, true).await;
-        follow_addresses(name, replies, |name, kind| async move {
-            server
-                .query(name, kind, true)
-                .await
-                .map(|response| (response, None))
-        })
-        .await
+    let replies = address_queries(server, name, true).await;
+    follow_addresses(name, replies, |name, kind| async move {
+        server
+            .query(name, kind, true)
+            .await
+            .map(|response| (response, None))
+            .map_err(|error| error.to_string())
     })
     .await
-    .map_err(|_| "DNS lookup timed out while following aliases".to_owned())?
 }
 
 async fn follow_addresses<F, Fut>(
@@ -337,7 +334,8 @@ async fn discover_authority(name: &Name, resolver: Server) -> Result<(Name, Vec<
         }
         let response = resolver
             .query(candidate.clone(), RecordType::SOA, true)
-            .await?;
+            .await
+            .map_err(|error| error.to_string())?;
         check_discovery_status(&response)?;
         if let Some(record) = response
             .answers()
@@ -351,7 +349,10 @@ async fn discover_authority(name: &Name, resolver: Server) -> Result<(Name, Vec<
         }
         candidate = candidate.base_name();
     };
-    let response = resolver.query(zone.clone(), RecordType::NS, true).await?;
+    let response = resolver
+        .query(zone.clone(), RecordType::NS, true)
+        .await
+        .map_err(|error| error.to_string())?;
     check_discovery_status(&response)?;
     let servers: Vec<_> = response
         .answers()
@@ -423,7 +424,10 @@ async fn authoritative_answers<const N: usize>(
         {
             let endpoint = Server::Plain(SocketAddr::new(address, 53));
             let responses = join_all(kinds.map(|kind| async move {
-                let response = endpoint.query(name.clone(), kind, false).await?;
+                let response = endpoint
+                    .query(name.clone(), kind, false)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 if response.authoritative() {
                     Ok(response)
                 } else {

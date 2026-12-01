@@ -35,8 +35,6 @@ pub enum Message {
     Cancel,
     Finished(u64, discovery::Result),
     Progress(u64, discovery::Progress),
-    ShowApproval(u64),
-    CloseApproval,
     Approve(u64, u64),
     Retried(u64, u64, discovery::Result),
 }
@@ -54,10 +52,10 @@ pub struct State {
     authenticating: Option<u64>,
     authenticating_source: Option<u64>,
     approvals: usize,
+    approved_domains: Vec<String>,
     cancel_token: CancellationToken,
     report: Option<report::Report>,
     pending: Vec<discovery::Pending>,
-    dialog: Option<credentials::Dialog>,
 }
 
 impl State {
@@ -72,15 +70,14 @@ impl State {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::InputEdited(value)
-                if !self.running && self.authenticating.is_none() && self.dialog.is_none() =>
-            {
+            Message::InputEdited(value) if !self.running && self.authenticating.is_none() => {
                 self.cancel_token.cancel();
                 self.run += 1;
                 self.input = value;
                 self.target = None;
                 self.report = None;
                 self.pending.clear();
+                self.approved_domains.clear();
                 self.error = None;
                 if !self.fresh_secret {
                     self.secret.clear();
@@ -88,7 +85,6 @@ impl State {
             }
             Message::UsernameEdited(value) if !self.running && self.authenticating.is_none() => {
                 self.username = value;
-                self.dialog = None;
                 self.error = None;
             }
             Message::PasswordEdited(value) => {
@@ -96,9 +92,7 @@ impl State {
                 self.fresh_secret = true;
                 self.record_missing_password();
             }
-            Message::Discover
-                if !self.running && self.authenticating.is_none() && self.dialog.is_none() =>
-            {
+            Message::Discover if !self.running && self.authenticating.is_none() => {
                 let target = match input::Target::parse(&self.input) {
                     Ok(target) => target,
                     Err(error) => {
@@ -115,10 +109,19 @@ impl State {
                 self.pending.clear();
                 self.error = None;
                 self.target = Some(target.clone());
-                if !self.fresh_secret {
-                    self.secret.clear();
+                if !self
+                    .approved_domains
+                    .iter()
+                    .any(|domain| domain == target.domain())
+                {
+                    self.approved_domains.push(target.domain().to_owned());
                 }
                 self.fresh_secret = false;
+                let authentication = discovery::Authentication::new(
+                    self.login_username(),
+                    self.secret.as_str().to_owned(),
+                    self.approved_domains.clone(),
+                );
                 let run = self.run;
                 let (updates, receiver) = tokio::sync::mpsc::channel(16);
                 let results =
@@ -130,7 +133,7 @@ impl State {
                     });
                 return Task::batch([
                     Task::perform(
-                        discovery::run(target, self.cancel_token.clone(), updates),
+                        discovery::run(target, self.cancel_token.clone(), updates, authentication),
                         move |result| Message::Finished(run, result),
                     ),
                     Task::stream(results),
@@ -156,74 +159,34 @@ impl State {
                     }
                 }
             },
-            Message::ShowApproval(id)
-                if !self.running
-                    && self.authenticating.is_none()
-                    && self.dialog.is_none()
-                    && self.approvals < 32 =>
-            {
-                let Some(pending) = self.pending.iter().find(|pending| pending.id == id) else {
-                    return Task::none();
-                };
-                let username = self.login_username();
-                if username.is_empty() {
-                    self.error = Some("Enter an email address or a discovery username before sending credentials.".into());
-                    return Task::none();
-                }
-                if pending.url().scheme() != "https" {
-                    return Task::none();
-                }
-                let mut details = vec![
-                    format!("Check: {}", pending.name()),
-                    format!("Method: {}", pending.request.method()),
-                    format!(
-                        "Original mailbox: {}",
-                        self.target
-                            .as_ref()
-                            .and_then(input::Target::mailbox)
-                            .unwrap_or("not supplied")
-                    ),
-                    format!(
-                        "Discovery mailbox: {}",
-                        pending.mailbox().unwrap_or("not supplied")
-                    ),
-                ];
-                for redirect in &pending.redirects {
-                    details.push(format!(
-                        "{} → {} ({})",
-                        redirect.from, redirect.to, redirect.reason
-                    ));
-                }
-                self.dialog = Some(credentials::Dialog {
-                    run: self.run,
-                    request: id,
-                    username,
-                    url: pending.url().to_string(),
-                    details,
-                });
-                return iced::widget::operation::focus("email-discovery-approval-password");
-            }
             Message::Approve(run, request)
                 if self.authenticating.is_none() && !self.running && self.approvals < 32 =>
             {
-                let Some(dialog) = &self.dialog else {
-                    return Task::none();
-                };
                 if run != self.run
-                    || dialog.run != run
-                    || dialog.request != request
-                    || dialog.username != self.login_username()
+                    || self.login_username().is_empty()
                     || self.secret.as_str().is_empty()
                 {
                     return Task::none();
                 }
-                let Some(index) = self.pending.iter().position(|pending| {
-                    pending.id == request && pending.url().as_str() == dialog.url
-                }) else {
+                let Some(index) = self
+                    .pending
+                    .iter()
+                    .position(|pending| pending.id == request && pending.url().scheme() == "https")
+                else {
                     return Task::none();
                 };
-                let username = dialog.username.clone();
+                let username = self.login_username();
                 let password = self.secret.as_str().to_owned();
+                if let Some(host) = self.pending[index].url().host_str().map(str::to_owned)
+                    && !self.approved_domains.contains(&host)
+                {
+                    self.approved_domains.push(host);
+                }
+                let authentication = discovery::Authentication::new(
+                    username.clone(),
+                    password.clone(),
+                    self.approved_domains.clone(),
+                );
                 self.fresh_secret = false;
                 let pending = self.pending.remove(index);
                 if let Some(source) = self.report.as_mut().and_then(|report| {
@@ -232,9 +195,8 @@ impl State {
                         .iter_mut()
                         .find(|source| source.id == pending.source)
                 }) {
-                    source.details.push("Unauthenticated attempt retained; a separate request was explicitly approved.".into());
+                    source.details.push("Previous attempt retained; destination domain approved for authenticated discovery.".into());
                 }
-                self.dialog = None;
                 self.authenticating = Some(request);
                 self.authenticating_source = Some(pending.source);
                 self.approvals += 1;
@@ -250,6 +212,7 @@ impl State {
                         password,
                         self.cancel_token.clone(),
                         known,
+                        authentication,
                     ),
                     move |result| Message::Retried(run, request, result),
                 );
@@ -292,11 +255,20 @@ impl State {
                 self.record_missing_password();
                 if self.approvals == 32 {
                     report_budget(self.report.as_mut());
+                } else {
+                    let authentication = discovery::Authentication::new(
+                        self.login_username(),
+                        self.secret.as_str().to_owned(),
+                        self.approved_domains.clone(),
+                    );
+                    if let Some(pending) = self
+                        .pending
+                        .iter()
+                        .find(|pending| authentication.approves(pending.url()))
+                    {
+                        return self.update(Message::Approve(self.run, pending.id));
+                    }
                 }
-            }
-            Message::CloseApproval => {
-                self.dialog = None;
-                return iced::widget::operation::focus(INPUT_ID);
             }
             Message::Cancel => self.cancel(),
             Message::InputEdited(_)
@@ -304,7 +276,6 @@ impl State {
             | Message::Discover
             | Message::Finished(_, _)
             | Message::Progress(_, _)
-            | Message::ShowApproval(_)
             | Message::Approve(_, _)
             | Message::Retried(_, _, _) => {}
         }
@@ -376,7 +347,6 @@ impl State {
         self.running = false;
         self.authenticating = None;
         self.authenticating_source = None;
-        self.dialog = None;
         self.pending.clear();
         self.secret.clear();
         self.fresh_secret = false;
@@ -398,16 +368,6 @@ impl State {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        if self.dialog.is_some() {
-            return keyboard::listen().filter_map(|event| match event {
-                keyboard::Event::KeyPressed {
-                    key: Key::Named(Named::Escape),
-                    repeat: false,
-                    ..
-                } => Some(Message::CloseApproval),
-                _ => None,
-            });
-        }
         if self.running || self.authenticating.is_some() {
             return Subscription::none();
         }

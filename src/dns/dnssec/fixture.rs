@@ -181,11 +181,19 @@ fn test_session(
     anchors: Arc<TrustAnchors>,
     tcp_fallback: Option<SocketAddr>,
 ) -> Session {
+    static NEXT_RESOLVER: AtomicUsize = AtomicUsize::new(10000);
+    let address = tcp_fallback.unwrap_or_else(|| {
+        SocketAddr::from((
+            [127, 0, 0, 1],
+            NEXT_RESOLVER.fetch_add(1, Ordering::Relaxed) as u16,
+        ))
+    });
     let deadline = Instant::now() + Duration::from_secs(2);
     Session {
         validator: DnssecDnsHandle::with_trust_anchor(
             Bounded {
                 client,
+                address,
                 tcp_fallback,
                 deadline,
                 queries: Arc::new(AtomicUsize::new(0)),
