@@ -23,7 +23,7 @@ impl State {
             .spacing(6),
             (!self.input.trim().is_empty()).then(|| column![
                 column![
-                    text("Password"),
+                    text("Password (Optional)"),
                     text_input("Password", self.secret.as_str())
                         .secure(true)
                         .on_input_maybe(editable.then_some(Message::PasswordEdited))
@@ -79,18 +79,15 @@ impl State {
                 content = content.push(check_view::warning_badge(warning));
             }
             for (method, title) in [
-                "DNS SRV",
-                "DNS TXT",
-                "Autoconfig XML",
-                "Thunderbird ISPDB",
-                "Autodiscover XML",
-                "CalDAV / CardDAV",
-                "Common hostnames",
-                "Microsoft 365",
-            ]
-            .into_iter()
-            .enumerate()
-            {
+                (0, "DNS SRV"),
+                (1, "DNS TXT"),
+                (7, "Microsoft 365"),
+                (2, "Autoconfig XML"),
+                (3, "Thunderbird ISPDB"),
+                (4, "Autodiscover XML"),
+                (5, "CalDAV / CardDAV"),
+                (6, "Common hostnames"),
+            ] {
                 if !method_matches(self.protocol, method) {
                     continue;
                 }
@@ -540,7 +537,7 @@ impl State {
                 address,
                 choices.labels(candidate.id).next().map(|_| row(choices
                     .labels(candidate.id)
-                    .map(check_view::neutral_badge))
+                    .map(client_badge))
                 .spacing(6)
                 .wrap()),
             ]
@@ -639,6 +636,17 @@ fn autodiscover_endpoint(source: &report::Source) -> String {
         }
         Err(_) => destination.to_owned(),
     }
+}
+
+fn client_badge(label: &'static str) -> Element<'static, Message> {
+    let background = if label.starts_with("Thunderbird") {
+        iced::color!(0x1976D2)
+    } else if label.starts_with("Outlook") {
+        iced::color!(0x174A91)
+    } else {
+        iced::color!(0xB84E00)
+    };
+    check_view::colored_badge(label, background, iced::Color::WHITE)
 }
 
 fn discovery_method(source: &report::Source) -> usize {

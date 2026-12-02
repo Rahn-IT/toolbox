@@ -27,7 +27,7 @@ pub(crate) fn neutral_badge<'a, Message: 'a>(
     colored_badge(label, color!(0x656B74), Color::WHITE)
 }
 
-fn colored_badge<'a, Message: 'a>(
+pub(crate) fn colored_badge<'a, Message: 'a>(
     label: impl text::IntoFragment<'a>,
     background: Color,
     foreground: Color,
