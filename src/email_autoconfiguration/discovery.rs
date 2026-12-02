@@ -10,7 +10,7 @@ use reqwest::{Method, Url};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{autoconfig, autodiscover, dav, dns, http, input, report, tcp};
+use super::{autoconfig, autodiscover, dav, dns, http, input, microsoft365, report, tcp};
 
 #[derive(Clone, Default)]
 pub struct Result {
@@ -54,7 +54,7 @@ impl Authentication {
         url.scheme() == "https"
             && !self.username.is_empty()
             && !self.password.is_empty()
-            && url.host_str().is_some_and(|host| {
+            && microsoft365::approval_domain(url).is_some_and(|host| {
                 let host = host.trim_end_matches('.');
                 self.domains.iter().any(|domain| {
                     host.eq_ignore_ascii_case(domain)
@@ -98,6 +98,7 @@ pub(super) enum Kind {
     Autodiscover { mobile: bool },
     Dav(report::Service),
     RedirectProbe,
+    Microsoft365,
 }
 
 impl Pending {
@@ -113,6 +114,7 @@ impl Kind {
     fn service(&self) -> Option<report::Service> {
         match self {
             Self::Dav(service) => Some(service.clone()),
+            Self::Microsoft365 => Some(report::Service::Ews),
             Self::Autodiscover { mobile: true } => Some(report::Service::ActiveSync),
             Self::Autoconfig | Self::Autodiscover { mobile: false } | Self::RedirectProbe => None,
         }
@@ -126,6 +128,7 @@ impl Kind {
             Self::Dav(report::Service::CalDav) => "CalDAV discovery",
             Self::Dav(_) => "CardDAV discovery",
             Self::RedirectProbe => "Autodiscover HTTP redirect",
+            Self::Microsoft365 => "Microsoft 365 discovery",
         }
     }
 }
@@ -140,7 +143,8 @@ struct Job {
 struct Queue {
     waiting: Vec<Option<Job>>,
     ready: VecDeque<usize>,
-    parents: BTreeMap<usize, usize>,
+    parents: BTreeMap<usize, Vec<usize>>,
+    completed: BTreeSet<usize>,
     sources: Vec<report::Source>,
 }
 
@@ -148,7 +152,7 @@ impl Queue {
     fn new(jobs: Vec<Job>) -> Self {
         let mut parents = BTreeMap::new();
         for (index, job) in jobs.iter().enumerate() {
-            if job.source.kind != report::Kind::Autoconfig {
+            if !matches!(job.kind, Kind::RedirectProbe) {
                 continue;
             }
             let Some(request) = &job.request else {
@@ -161,19 +165,48 @@ impl Queue {
             if primary_url.set_scheme("https").is_err() {
                 continue;
             }
-            if let Some(primary) = jobs.iter().position(|candidate| {
-                candidate.source.kind == report::Kind::Autoconfig
-                    && candidate
-                        .request
-                        .as_ref()
-                        .is_some_and(|request| request.url() == &primary_url)
-            }) {
-                parents.insert(index, primary);
+            let primaries: Vec<_> = jobs
+                .iter()
+                .enumerate()
+                .filter_map(|(primary, candidate)| {
+                    let same_kind = matches!(candidate.kind, Kind::Autodiscover { .. });
+                    (same_kind
+                        && candidate
+                            .request
+                            .as_ref()
+                            .is_some_and(|request| request.url() == &primary_url))
+                    .then_some(primary)
+                })
+                .collect();
+            if !primaries.is_empty() {
+                parents.insert(index, primaries);
             }
+        }
+        let mut autoconfig: Vec<_> = jobs
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| job.source.kind == report::Kind::Autoconfig)
+            .filter_map(|(index, job)| job.request.as_ref().map(|request| (index, request.url())))
+            .collect();
+        // Prefer every HTTPS location before sending any plaintext request.
+        autoconfig.sort_by_key(|(_, url)| {
+            (
+                url.scheme() != "https",
+                url.path() == "/.well-known/autoconfig/mail/config-v1.1.xml",
+            )
+        });
+        for (position, (index, _)) in autoconfig.iter().enumerate().skip(1) {
+            parents.insert(
+                *index,
+                autoconfig[..position]
+                    .iter()
+                    .map(|(index, _)| *index)
+                    .collect(),
+            );
         }
         let mut sources: Vec<_> = jobs.iter().map(|job| job.source.clone()).collect();
         for index in parents.keys() {
-            // Deferred fallback has no visible row until its primary fails.
+            // Deferred locations stay hidden until all preferred checks fail.
             sources[*index].status = report::Status::Absent;
         }
         let ready = (0..jobs.len())
@@ -183,6 +216,7 @@ impl Queue {
             waiting: jobs.into_iter().map(Some).collect(),
             ready,
             parents,
+            completed: BTreeSet::new(),
             sources,
         }
     }
@@ -203,12 +237,16 @@ impl Queue {
             .sources
             .iter()
             .any(|source| source.status == report::Status::Found);
-        for (fallback, primary) in &self.parents {
-            if *primary == index {
-                if !found && allow_fallback {
-                    self.ready.push_front(*fallback);
-                } else {
+        self.completed.insert(index);
+        for (fallback, primaries) in &self.parents {
+            if primaries.contains(&index) && self.waiting[*fallback].is_some() {
+                if found || !allow_fallback {
                     self.waiting[*fallback] = None;
+                } else if primaries
+                    .iter()
+                    .all(|primary| self.completed.contains(primary))
+                {
+                    self.ready.push_front(*fallback);
                 }
             }
         }
@@ -477,6 +515,14 @@ pub(super) async fn run(
     }
     let mut jobs = Vec::new();
     let mut next = queries.len() as u64 + 1;
+    push_job(
+        &mut jobs,
+        &mut next,
+        microsoft365::url(target.mailbox()),
+        Kind::Microsoft365,
+        report::Kind::Microsoft365,
+        target.mailbox(),
+    );
     for (host, path, kind) in [
         (
             format!("autoconfig.{}", target.domain()),
@@ -914,6 +960,7 @@ fn kind_source(kind: &Kind) -> report::Kind {
     match kind {
         Kind::Autoconfig => report::Kind::Autoconfig,
         Kind::Autodiscover { .. } | Kind::RedirectProbe => report::Kind::Autodiscover,
+        Kind::Microsoft365 => report::Kind::Microsoft365,
         Kind::Dav(_) => report::Kind::Dav,
     }
 }
@@ -954,6 +1001,9 @@ fn request(
     kind: &Kind,
     mailbox: Option<&str>,
 ) -> std::result::Result<http::Request, report::Status> {
+    if matches!(kind, Kind::Microsoft365) && mailbox.is_none() {
+        return Err(report::Status::NeedsEmail);
+    }
     let (method, body) = if let Kind::Autodiscover { mobile } = kind {
         let mailbox = mailbox.ok_or(report::Status::NeedsEmail)?;
         (Method::POST, Some(autodiscover::request(mailbox, *mobile)))
@@ -1137,6 +1187,17 @@ async fn follow(
             job.source.status = report::Status::Found;
             break;
         }
+        if matches!(job.kind, Kind::Microsoft365) {
+            match microsoft365::parse(&response.body) {
+                Ok(Some(candidate)) => {
+                    add_candidates(&mut result.report, job.source.id, vec![candidate]);
+                    job.source.status = report::Status::Found;
+                }
+                Ok(None) => job.source.status = report::Status::Absent,
+                Err(error) => job.source.status = report::Status::Malformed(error.to_string()),
+            }
+            break;
+        }
         let text = match response.text() {
             Ok(text) => text,
             Err(_) => {
@@ -1240,7 +1301,7 @@ async fn follow(
                     .details
                     .push("HTTP endpoint did not return an Autodiscover redirect".into());
             }
-            Kind::Dav(_) => {}
+            Kind::Dav(_) | Kind::Microsoft365 => {}
         }
         break;
     }
@@ -1422,6 +1483,75 @@ fn guesses(target: &input::Target, next: &mut u64, report: &mut report::Report) 
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn microsoft_365_json_flows_through_discovery_without_sending_unapproved_credentials() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::install_tls_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/autodiscover.json",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let mut bytes = [0; 1024];
+                let size = socket.read(&mut bytes).await.unwrap();
+                assert!(size > 0 && request.len() + size < 8192);
+                request.extend_from_slice(&bytes[..size]);
+            }
+            let body = r#"{"Protocol":"Ews","Url":"https://outlook.office365.com/EWS/Exchange.asmx","ServerLocation":"ExchangeOnline"}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        let mut jobs = Vec::new();
+        let mut next = 1;
+        push_job(
+            &mut jobs,
+            &mut next,
+            url,
+            Kind::Microsoft365,
+            report::Kind::Microsoft365,
+            Some("alice@example.com"),
+        );
+        let auth = Authentication::new(
+            "alice@example.com".into(),
+            "test-password".into(),
+            vec!["example.com".into()],
+        );
+        let result = follow(
+            jobs.pop().unwrap(),
+            &input::Target::parse("alice@example.com").unwrap(),
+            &CancellationToken::new(),
+            6,
+            None,
+            &auth.sensitive,
+            Some(&auth),
+        )
+        .await;
+        assert_eq!(result.report.sources[0].status, report::Status::Found);
+        assert_eq!(result.report.sources[0].service, Some(report::Service::Ews));
+        assert_eq!(
+            result.report.candidates[0]
+                .endpoint
+                .as_ref()
+                .unwrap()
+                .hostname(),
+            "outlook.office365.com"
+        );
+        assert!(result.pending.is_empty());
+        let wire_request = server.await.unwrap();
+        assert!(wire_request.starts_with("GET /autodiscover.json "));
+        assert!(!wire_request.to_ascii_lowercase().contains("authorization:"));
+        assert!(!wire_request.contains("test-password"));
+        assert!(matches!(
+            request(microsoft365::url(None), &Kind::Microsoft365, None),
+            Err(report::Status::NeedsEmail)
+        ));
+    }
+
     #[test]
     fn initial_dns_sources_keep_service_ownership_without_records() {
         let target = input::Target::parse("example.test").unwrap();
@@ -1588,6 +1718,7 @@ mod tests {
 
     #[tokio::test]
     async fn autoconfig_http_waits_for_matching_https_outcome_and_never_runs_on_success() {
+        crate::install_tls_provider();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for outcome in [
             report::Status::Found,
@@ -1718,40 +1849,155 @@ mod tests {
     }
 
     #[test]
-    fn autoconfig_fallback_is_paired_by_exact_host_path_and_query_only() {
+    fn autodiscover_http_waits_for_both_https_schemas_and_is_suppressed_by_either_success() {
+        for order in [[0, 1], [1, 0]] {
+            for outcomes in [
+                [report::Status::Found, report::Status::Absent],
+                [report::Status::Absent, report::Status::Found],
+                [report::Status::Found, report::Status::Found],
+                [
+                    report::Status::Failed("TLS failed".into()),
+                    report::Status::Absent,
+                ],
+                [
+                    report::Status::Malformed("Bad XML".into()),
+                    report::Status::NeedsPassword,
+                ],
+            ] {
+                for allow_fallback in [true, false] {
+                    let mut jobs = Vec::new();
+                    let mut next = 1;
+                    for kind in [
+                        Kind::Autodiscover { mobile: false },
+                        Kind::Autodiscover { mobile: true },
+                        Kind::RedirectProbe,
+                    ] {
+                        let scheme = if matches!(kind, Kind::RedirectProbe) {
+                            "http"
+                        } else {
+                            "https"
+                        };
+                        push_job(
+                            &mut jobs,
+                            &mut next,
+                            Url::parse(&format!(
+                                "{scheme}://autodiscover.example.test/autodiscover/autodiscover.xml"
+                            ))
+                            .unwrap(),
+                            kind,
+                            report::Kind::Autodiscover,
+                            Some("alice@example.test"),
+                        );
+                    }
+                    let mut queue = Queue::new(jobs);
+                    assert_eq!(queue.next().unwrap().0, 0);
+                    assert_eq!(queue.next().unwrap().0, 1);
+                    assert!(
+                        queue.next().is_none(),
+                        "HTTP must not occupy a slot before HTTPS completes"
+                    );
+                    assert_eq!(queue.sources[2].status, report::Status::Absent);
+                    for (step, index) in order.into_iter().enumerate() {
+                        let mut source = source(
+                            index as u64 + 1,
+                            "HTTPS",
+                            "https://autodiscover.example.test/autodiscover/autodiscover.xml",
+                            report::Kind::Autodiscover,
+                        );
+                        source.status = outcomes[index].clone();
+                        queue.complete(
+                            index,
+                            &Result {
+                                report: report::Report {
+                                    sources: vec![source],
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            },
+                            allow_fallback,
+                        );
+                        if step == 0 {
+                            assert!(
+                                queue.next().is_none(),
+                                "a fast failure must wait for the other HTTPS schema"
+                            );
+                        }
+                    }
+                    let found = outcomes.contains(&report::Status::Found);
+                    if !found && allow_fallback {
+                        assert_eq!(queue.next().unwrap().0, 2);
+                        assert_eq!(queue.sources[2].status, report::Status::Checking);
+                    } else {
+                        assert!(
+                            queue.next().is_none(),
+                            "HTTPS success or cancellation must suppress HTTP"
+                        );
+                        assert!(queue.waiting[2].is_none());
+                    }
+                    assert!(queue.next().is_none(), "the fallback may run only once");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn autodiscover_fallback_matches_its_exact_https_url_and_not_another_host() {
         let mut jobs = Vec::new();
         let mut next = 1;
-        for url in [
-            "https://autoconfig.example.test/mail/config-v1.1.xml?emailaddress=alice",
-            "http://autoconfig.example.test/mail/config-v1.1.xml?emailaddress=alice",
-            "https://example.test/.well-known/autoconfig/mail/config-v1.1.xml?emailaddress=alice",
-            "http://example.test/.well-known/autoconfig/mail/config-v1.1.xml?emailaddress=alice",
+        for (url, kind) in [
+            (
+                "https://autodiscover.example.test/autodiscover/autodiscover.xml",
+                Kind::Autodiscover { mobile: false },
+            ),
+            (
+                "https://srv.example.test/autodiscover/autodiscover.xml",
+                Kind::Autodiscover { mobile: false },
+            ),
+            (
+                "http://autodiscover.example.test/autodiscover/autodiscover.xml",
+                Kind::RedirectProbe,
+            ),
         ] {
             push_job(
                 &mut jobs,
                 &mut next,
                 Url::parse(url).unwrap(),
-                Kind::Autoconfig,
-                report::Kind::Autoconfig,
-                None,
+                kind,
+                report::Kind::Autodiscover,
+                Some("alice@example.test"),
             );
         }
         let mut queue = Queue::new(jobs);
         assert_eq!(queue.next().unwrap().0, 0);
-        assert_eq!(queue.next().unwrap().0, 2);
-        assert!(queue.next().is_none());
-        let mut failed = source(
-            3,
-            "HTTPS",
-            "https://example.test/",
-            report::Kind::Autoconfig,
-        );
-        failed.status = report::Status::Absent;
-        queue.complete(
+        assert_eq!(queue.next().unwrap().0, 1);
+        let mut source = source(
             2,
+            "SRV HTTPS",
+            "https://srv.example.test/autodiscover/autodiscover.xml",
+            report::Kind::Autodiscover,
+        );
+        source.status = report::Status::Found;
+        queue.complete(
+            1,
             &Result {
                 report: report::Report {
-                    sources: vec![failed],
+                    sources: vec![source.clone()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(
+            queue.next().is_none(),
+            "an unrelated endpoint must not release HTTP"
+        );
+        source.status = report::Status::Absent;
+        queue.complete(
+            0,
+            &Result {
+                report: report::Report {
+                    sources: vec![source],
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1760,11 +2006,84 @@ mod tests {
         );
         assert_eq!(
             queue.next().unwrap().0,
-            3,
-            "failure only releases its own fallback"
+            2,
+            "success on another host must not suppress the fallback"
         );
-        assert!(queue.next().is_none());
-        assert_eq!(queue.sources[1].status, report::Status::Absent);
+    }
+
+    #[test]
+    fn autoconfig_tries_default_then_well_known_https_before_http_and_stops_on_success() {
+        let urls = [
+            "https://autoconfig.example.test/mail/config-v1.1.xml?emailaddress=alice",
+            "http://autoconfig.example.test/mail/config-v1.1.xml?emailaddress=alice",
+            "https://example.test/.well-known/autoconfig/mail/config-v1.1.xml?emailaddress=alice",
+            "http://example.test/.well-known/autoconfig/mail/config-v1.1.xml?emailaddress=alice",
+        ];
+        for first_success in [Some(0), Some(1), Some(2), Some(3), None] {
+            for allow_fallback in [true, false] {
+                let mut jobs = Vec::new();
+                let mut next = 1;
+                for url in urls {
+                    push_job(
+                        &mut jobs,
+                        &mut next,
+                        Url::parse(url).unwrap(),
+                        Kind::Autoconfig,
+                        report::Kind::Autoconfig,
+                        None,
+                    );
+                }
+                let mut queue = Queue::new(jobs);
+                assert!(
+                    queue
+                        .sources
+                        .iter()
+                        .skip(1)
+                        .all(|source| source.status == report::Status::Absent)
+                );
+                for (step, index) in [0, 2, 1, 3].into_iter().enumerate() {
+                    let (actual, mut job) = queue.next().expect("next preferred location");
+                    assert_eq!(actual, index);
+                    assert_eq!(job.request.as_ref().unwrap().url().as_str(), urls[index]);
+                    assert_eq!(queue.sources[index].status, report::Status::Checking);
+                    assert!(
+                        queue.next().is_none(),
+                        "later locations must wait for this result"
+                    );
+                    let success = first_success == Some(step);
+                    job.source.status = if success {
+                        report::Status::Found
+                    } else {
+                        [
+                            report::Status::Absent,
+                            report::Status::Malformed("Bad XML".into()),
+                            report::Status::NeedsPassword,
+                            report::Status::Failed("Transport failed".into()),
+                        ][step]
+                            .clone()
+                    };
+                    queue.complete(
+                        index,
+                        &Result {
+                            report: report::Report {
+                                sources: vec![job.source],
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                        allow_fallback,
+                    );
+                    if success || !allow_fallback {
+                        break;
+                    }
+                }
+                assert!(queue.next().is_none());
+                assert!(
+                    queue.waiting.iter().all(Option::is_none),
+                    "success or cancellation discards all later locations"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -1940,6 +2259,7 @@ mod tests {
 
     #[tokio::test]
     async fn http_redirect_loop_retains_source_and_history() {
+        crate::install_tls_provider();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}/config", listener.local_addr().unwrap())).unwrap();
@@ -2000,6 +2320,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_redirect_replays_body_and_plaintext_challenge_stays_unsupported() {
+        crate::install_tls_provider();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!(
@@ -2060,6 +2381,7 @@ mod tests {
 
     #[tokio::test]
     async fn password_substring_in_authentication_name_does_not_discard_configuration() {
+        crate::install_tls_provider();
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}/config", listener.local_addr().unwrap())).unwrap();

@@ -10,6 +10,7 @@ impl State {
     pub(crate) fn screenshot_dns_fixture() -> Self {
         let target = [192, 0, 2, 20].into();
         Self {
+            title: "portal.example:443".into(),
             host: "portal.example".into(),
             port: "443".into(),
             protocol: Some(Protocol::Https),
@@ -32,6 +33,7 @@ impl State {
     pub(crate) fn screenshot_https_fixture() -> Self {
         let target = IpAddr::from([198, 51, 100, 24]);
         Self {
+            title: format!("{target}:443"),
             host: target.to_string(),
             port: "443".into(),
             protocol: Some(Protocol::Https),

@@ -82,6 +82,11 @@ fn generate_email_autoconfiguration_screenshots() -> Result<(), Box<dyn std::err
     use crate::email_autoconfiguration::State;
     render_screens([
         (
+            "email-autoconfiguration-clients",
+            Module::EmailAutoconfiguration(State::screenshot_clients_fixture()),
+            1800.0,
+        ),
+        (
             "email-autoconfiguration-filtered",
             Module::EmailAutoconfiguration(State::screenshot_filtered_fixture()),
             1600.0,

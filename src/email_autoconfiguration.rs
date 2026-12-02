@@ -12,8 +12,10 @@ mod credentials;
 mod dav;
 mod discovery;
 mod dns;
+mod microsoft365;
 #[cfg(test)]
 mod screenshot;
+mod selection;
 mod tcp;
 #[cfg(test)]
 mod tests;
@@ -33,6 +35,7 @@ pub enum Message {
     UsernameEdited(String),
     PasswordEdited(String),
     ProtocolSelected(protocol::Selection),
+    AnalyseConnection(u64, u64),
     Discover,
     Cancel,
     Finished(u64, discovery::Result),
@@ -181,7 +184,8 @@ impl State {
                 };
                 let username = self.login_username();
                 let password = self.secret.as_str().to_owned();
-                if let Some(host) = self.pending[index].url().host_str().map(str::to_owned)
+                if let Some(host) =
+                    microsoft365::approval_domain(self.pending[index].url()).map(str::to_owned)
                     && !self.approved_domains.contains(&host)
                 {
                     self.approved_domains.push(host);
@@ -276,6 +280,7 @@ impl State {
             }
             Message::Cancel => self.cancel(),
             Message::InputEdited(_)
+            | Message::AnalyseConnection(_, _)
             | Message::UsernameEdited(_)
             | Message::Discover
             | Message::Finished(_, _)

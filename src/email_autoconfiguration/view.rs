@@ -3,7 +3,7 @@ use iced::{
     widget::{button, column, container, pick_list, row, scrollable, space, text, text_input},
 };
 
-use super::{Message, State, protocol::Selection, report};
+use super::{Message, State, discovery, microsoft365, protocol::Selection, report, selection};
 use crate::analyse_connection::check_view;
 
 impl State {
@@ -55,6 +55,11 @@ impl State {
         ]
         .spacing(24);
         if let Some(report) = &self.report {
+            let choices = if self.running || self.authenticating.is_some() {
+                selection::Choices::default()
+            } else {
+                selection::Choices::new(report, self.target.as_ref())
+            };
             content = content.push(
                 row![
                     space::horizontal(),
@@ -81,6 +86,7 @@ impl State {
                 "Autodiscover XML",
                 "CalDAV / CardDAV",
                 "Common hostnames",
+                "Microsoft 365",
             ]
             .into_iter()
             .enumerate()
@@ -138,7 +144,7 @@ impl State {
                                         candidate_label(candidate, source),
                                         transport_label(candidate, source),
                                     ),
-                                    self.candidate_view(candidate, report),
+                                    self.candidate_view(candidate, report, &choices),
                                 ));
                             }
                         }
@@ -160,7 +166,10 @@ impl State {
                             || source.status != report::Status::Absent
                             || matches!(
                                 source.kind,
-                                report::Kind::Autoconfig | report::Kind::IspDb | report::Kind::Dav
+                                report::Kind::Autoconfig
+                                    | report::Kind::IspDb
+                                    | report::Kind::Dav
+                                    | report::Kind::Microsoft365
                             ))
                 }) {
                     let candidates: Vec<_> = report
@@ -177,6 +186,7 @@ impl State {
                             report::Kind::Autoconfig
                                 | report::Kind::IspDb
                                 | report::Kind::Autodiscover
+                                | report::Kind::Microsoft365
                         );
                     if source_row {
                         checks.push((
@@ -195,7 +205,7 @@ impl State {
                                 transport_label(candidate, source),
                                 source,
                             ),
-                            self.candidate_view(candidate, report),
+                            self.candidate_view(candidate, report, &choices),
                         ));
                     }
                 }
@@ -218,6 +228,35 @@ impl State {
         let base =
             scrollable(container(content).width(Length::Fill).padding(24)).height(Length::Fill);
         base.into()
+    }
+
+    pub(crate) fn connection_tab(&self, run: u64, candidate: u64) -> Option<crate::OpenedModule> {
+        if run != self.run {
+            return None;
+        }
+        let report = self.report.as_ref()?;
+        let candidate = report
+            .candidates
+            .iter()
+            .find(|entry| entry.id == candidate)?;
+        let endpoint = candidate.endpoint.as_ref()?;
+        let source = report
+            .sources
+            .iter()
+            .find(|source| source.id == candidate.source)?;
+        let protocol = match endpoint.address_url().map(|url| url.scheme()) {
+            Some("https") => crate::analyse_connection::Protocol::Https,
+            Some("http") => crate::analyse_connection::Protocol::Http,
+            _ if transport_label(candidate, source) == Some("TLS") => {
+                crate::analyse_connection::Protocol::Tls
+            }
+            _ => crate::analyse_connection::Protocol::Autodetect,
+        };
+        Some(crate::analyse_connection::State::for_target(
+            endpoint.hostname().to_owned(),
+            endpoint.port(),
+            protocol,
+        ))
     }
 
     fn autodiscover_view(
@@ -296,7 +335,7 @@ impl State {
             .align_y(Alignment::Center);
         if let Some(pending) = pending {
             content = content.push(
-                button("Approve domain").on_press_maybe(
+                button(approval_label(pending)).on_press_maybe(
                     (!self.running
                         && !self.secret.as_str().is_empty()
                         && !self.login_username().is_empty()
@@ -331,7 +370,10 @@ impl State {
         };
         let missing_configuration = self.protocol != Selection::All
             && status == report::Status::Found
-            && matches!(source.kind, report::Kind::Autoconfig | report::Kind::IspDb)
+            && matches!(
+                source.kind,
+                report::Kind::Autoconfig | report::Kind::IspDb | report::Kind::Microsoft365
+            )
             && !report.candidates.iter().any(|candidate| {
                 candidate.source == source.id && self.protocol.matches(&candidate.service)
             });
@@ -358,7 +400,7 @@ impl State {
             .align_y(Alignment::Center);
         if let Some(pending) = pending {
             content = content.push(
-                button("Approve domain").on_press_maybe(
+                button(approval_label(pending)).on_press_maybe(
                     (!self.running
                         && !self.secret.as_str().is_empty()
                         && !self.login_username().is_empty()
@@ -375,6 +417,7 @@ impl State {
         &'a self,
         candidate: &'a report::Candidate,
         report: &'a report::Report,
+        choices: &selection::Choices,
     ) -> Option<Element<'a, Message>> {
         let Some(endpoint) = candidate.endpoint.as_ref() else {
             return (self.protocol != Selection::All).then(|| {
@@ -401,12 +444,16 @@ impl State {
         ]
         .spacing(8)
         .align_y(Alignment::Center)
-        .width(Length::FillPortion(2));
+        .width(Length::Fill);
         let xml_configuration = report.sources.iter().any(|source| {
             source.id == candidate.source
                 && matches!(
                     source.kind,
-                    report::Kind::Autodiscover | report::Kind::Autoconfig | report::Kind::IspDb
+                    report::Kind::Autodiscover
+                        | report::Kind::Autoconfig
+                        | report::Kind::IspDb
+                        | report::Kind::Guess
+                        | report::Kind::Microsoft365
                 )
         });
         let mut settings = if xml_configuration {
@@ -489,15 +536,31 @@ impl State {
             summary
         };
         let content = row![
-            address,
-            text(summary).size(14).width(Length::FillPortion(2)),
+            column![
+                address,
+                choices.labels(candidate.id).next().map(|_| row(choices
+                    .labels(candidate.id)
+                    .map(check_view::neutral_badge))
+                .spacing(6)
+                .wrap()),
+            ]
+            .spacing(6)
+            .width(Length::FillPortion(2)),
+            (!summary.is_empty()).then(|| text(summary).size(14)),
             report
                 .sources
                 .iter()
                 .find(|source| source.id == candidate.source)
                 .filter(|source| nonstandard_port(candidate, source))
                 .map(|_| check_view::warning_badge("Non-Standard Port")),
-            status,
+            column![
+                status,
+                (!probes.is_empty()).then(|| button(text("Analyse connection").size(14))
+                    .padding([4, 8])
+                    .on_press(Message::AnalyseConnection(self.run, candidate.id))),
+            ]
+            .spacing(6)
+            .align_x(Alignment::End),
         ]
         .spacing(12)
         .align_y(Alignment::Center);
@@ -516,6 +579,14 @@ fn source_matches(selection: Selection, source: &report::Source, report: &report
             .any(|candidate| candidate.source == source.id && selection.matches(&candidate.service))
 }
 
+fn approval_label(pending: &discovery::Pending) -> &'static str {
+    if microsoft365::approval_domain(pending.url()) == Some("outlook.com") {
+        "Approve outlook.com"
+    } else {
+        "Approve domain"
+    }
+}
+
 fn method_matches(selection: Selection, method: usize) -> bool {
     selection == Selection::All
         || match method {
@@ -524,6 +595,7 @@ fn method_matches(selection: Selection, method: usize) -> bool {
                 selection,
                 Selection::Smtp | Selection::Imap | Selection::Pop3
             ),
+            7 => selection == Selection::Ews,
             _ => true,
         }
 }
@@ -578,6 +650,7 @@ fn discovery_method(source: &report::Source) -> usize {
         report::Kind::Autodiscover => 4,
         report::Kind::Dav => 5,
         report::Kind::Guess => 6,
+        report::Kind::Microsoft365 => 7,
     }
 }
 
@@ -606,6 +679,7 @@ fn source_label(source: &report::Source) -> &str {
         report::Kind::Dav if source.service == Some(report::Service::CardDav) => "CardDAV",
         report::Kind::Dav => "CalDAV",
         report::Kind::Guess => "Hostname",
+        report::Kind::Microsoft365 => "Microsoft 365",
     }
 }
 

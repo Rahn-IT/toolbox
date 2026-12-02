@@ -318,6 +318,14 @@ impl TabManager {
             }
             (
                 Module::EmailAutoconfiguration(state),
+                TabMessage::EmailAutoconfiguration(
+                    email_autoconfiguration::Message::AnalyseConnection(run, candidate),
+                ),
+            ) => state
+                .connection_tab(run, candidate)
+                .map_or(Action::None, Action::OpenModule),
+            (
+                Module::EmailAutoconfiguration(state),
                 TabMessage::EmailAutoconfiguration(message),
             ) => Action::Task(
                 state
@@ -450,7 +458,7 @@ impl Module {
             Self::Search(_) => search::State::TITLE,
             Self::Encoder(state) => state.title(),
             Self::SpellingAlphabet(_) => spelling_alphabet::State::TITLE,
-            Self::AnalyseConnection(_) => analyse_connection::State::TITLE,
+            Self::AnalyseConnection(state) => state.title(),
             Self::EmailAutoconfiguration(_) => email_autoconfiguration::State::TITLE,
             Self::DnsCache(_) => dns_cache::State::TITLE,
             Self::PathLengthChecker(_) => path_length_checker::PathLengthChecker::TITLE,

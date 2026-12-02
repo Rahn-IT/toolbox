@@ -28,6 +28,7 @@ pub(crate) enum Kind {
     Autoconfig,
     IspDb,
     Autodiscover,
+    Microsoft365,
     Dav,
     Guess,
 }

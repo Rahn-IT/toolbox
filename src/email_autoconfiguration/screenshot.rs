@@ -1,6 +1,54 @@
 use super::{State, discovery, http, input, report};
 
 impl State {
+    pub(crate) fn screenshot_clients_fixture() -> Self {
+        let mut state = Self::screenshot_fixture(false);
+        state.pending.clear();
+        let report = state.report.as_mut().expect("fixture report");
+        report
+            .sources
+            .iter_mut()
+            .find(|source| source.id == 2)
+            .unwrap()
+            .status = report::Status::Found;
+        let mut secure = report
+            .candidates
+            .iter()
+            .find(|candidate| candidate.id == 1)
+            .unwrap()
+            .clone();
+        secure.id = 50;
+        secure.source = 3;
+        report.candidates.insert(0, secure);
+        let copies: Vec<_> = report
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.source == 3)
+            .cloned()
+            .map(|mut candidate| {
+                candidate.id += 100;
+                candidate.source = 2;
+                candidate
+            })
+            .collect();
+        report.candidates.extend(copies);
+        let mut carddav = report::Candidate::new(report::Service::CardDav);
+        carddav.id = 200;
+        carddav.source = 2;
+        carddav.endpoint = report::Endpoint::url(
+            reqwest::Url::parse("https://contacts.example.com/SOGo/dav/alice@example.com/")
+                .unwrap(),
+        )
+        .ok();
+        report.candidates.push(carddav);
+        report.sockets.push(report::Probe {
+            address: "192.0.2.30:443".parse().unwrap(),
+            hosts: vec!["calendar.example.com".into(), "contacts.example.com".into()],
+            outcome: report::Outcome::Connected,
+        });
+        state
+    }
+
     pub(crate) fn screenshot_filtered_fixture() -> Self {
         let mut state = Self::screenshot_fixture(false);
         state.protocol = super::protocol::Selection::Imap;
@@ -159,6 +207,7 @@ impl State {
                 .into(),
             );
             candidate.username = Some("alice@example.com".into());
+            candidate.authentication.push("password-cleartext".into());
             if source == 1 {
                 candidate.priority = Some(0);
                 candidate.weight = Some(10);

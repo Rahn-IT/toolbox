@@ -1,5 +1,61 @@
 use super::*;
 
+#[test]
+fn microsoft_365_challenge_approves_the_outlook_group_with_one_button() {
+    let mut state = State::default();
+    let _ = state.update(Message::InputEdited("alice@example.com".into()));
+    let _ = state.update(Message::PasswordEdited("test-password".into()));
+    let url = microsoft365::url(Some("alice@example.com"));
+    state.report = Some(report::Report {
+        sources: vec![filter_source(
+            1,
+            report::Kind::Microsoft365,
+            Some(report::Service::Ews),
+            url.as_str(),
+            report::Status::NeedsPassword,
+        )],
+        ..Default::default()
+    });
+    state.pending.push(discovery::Pending {
+        id: 16,
+        source: 1,
+        request: http::Request::new(url.clone(), reqwest::Method::GET, None).unwrap(),
+        kind: discovery::Kind::Microsoft365,
+        mailbox: Some("alice@example.com".into()),
+        redirects: vec![],
+    });
+    assert_filter_text(
+        &state,
+        &["Microsoft 365", "Approve outlook.com", "Awaiting approval"],
+        &[],
+    );
+    let _ = state.update(Message::Approve(state.run, 16));
+    assert_eq!(state.approved_domains, ["outlook.com"]);
+    assert!(state.pending.is_empty());
+    let auth = discovery::Authentication::new(
+        state.login_username(),
+        state.secret.as_str().into(),
+        state.approved_domains.clone(),
+    );
+    assert!(auth.approves(&url));
+}
+
+#[test]
+fn common_hostname_results_do_not_repeat_guessed_transport_settings() {
+    let mut state = State::screenshot_fixture(false);
+    let report = state.report.as_mut().unwrap();
+    report.sources.retain(|source| source.id == 1);
+    report.sources[0].kind = report::Kind::Guess;
+    report.candidates.retain(|candidate| candidate.source == 1);
+    report.candidates[0].socket_types = vec!["STARTTLS (guessed)".into()];
+    state.pending.clear();
+    assert_filter_text(
+        &state,
+        &["Common hostnames", "Port Reachable", "Analyse connection"],
+        &["STARTTLS (guessed)"],
+    );
+}
+
 fn filter_source(
     id: u64,
     kind: report::Kind,

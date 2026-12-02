@@ -77,6 +77,7 @@ pub enum Message {
 
 #[derive(Default)]
 pub struct State {
+    title: String,
     baseline: network_baseline::State,
     host: String,
     port: String,
@@ -104,6 +105,28 @@ impl State {
         )
     }
 
+    pub(crate) fn for_target(host: String, port: u16, protocol: Protocol) -> crate::OpenedModule {
+        let title = target_title(&host, NonZeroU16::new(port));
+        (
+            crate::Module::AnalyseConnection(Self {
+                title,
+                host,
+                port: port.to_string(),
+                protocol: (protocol != Protocol::Autodetect).then_some(protocol),
+                ..Self::default()
+            }),
+            iced::widget::operation::focus(HOST_INPUT_ID),
+        )
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        if self.title.is_empty() {
+            Self::TITLE
+        } else {
+            &self.title
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::ShowCertificates => {
@@ -127,6 +150,7 @@ impl State {
                     })
                     .collect();
                 if self.host != host {
+                    self.title.clear();
                     self.host = host;
                     self.target_ip = None;
                     self.route = None;
@@ -141,6 +165,7 @@ impl State {
             Message::PortEdited(port) if self.can_edit() => {
                 let port = port.chars().filter(char::is_ascii_digit).collect();
                 if self.port != port {
+                    self.title.clear();
                     let previous = self.port_number();
                     self.port = port;
                     let current = self.port_number();
@@ -157,6 +182,7 @@ impl State {
                 return Task::none();
             }
             Message::Analyse if self.can_analyse() => {
+                self.title = target_title(&self.host, self.port_number());
                 let baseline = self.baseline.start().map(Message::Baseline);
                 if self.host.trim().is_empty() {
                     return baseline;
@@ -543,9 +569,55 @@ impl State {
     }
 }
 
+fn target_title(host: &str, port: Option<NonZeroU16>) -> String {
+    let host = host.trim();
+    match (host.is_empty(), port) {
+        (true, _) => String::new(),
+        (false, Some(port)) if host.contains(':') && !host.starts_with('[') => {
+            format!("[{host}]:{port}")
+        }
+        (false, Some(port)) => format!("{host}:{port}"),
+        (false, None) => host.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_title_follows_the_active_target_and_resets_after_editing() {
+        let mut state = State::default();
+        assert_eq!(state.title(), State::TITLE);
+        let _ = state.update(Message::HostEdited("mail.example.com".into()));
+        let _ = state.update(Message::PortEdited("993".into()));
+        let _ = state.update(Message::Analyse);
+        assert_eq!(state.title(), "mail.example.com:993");
+        assert_eq!(target_title("mail.example.com", None), "mail.example.com");
+        assert_eq!(
+            target_title("2001:db8::1", NonZeroU16::new(443)),
+            "[2001:db8::1]:443"
+        );
+        let mut fresh = State {
+            title: "old.example.com:443".into(),
+            ..State::default()
+        };
+        let _ = fresh.update(Message::HostEdited("new.example.com".into()));
+        assert_eq!(fresh.title(), State::TITLE);
+    }
+
+    #[test]
+    fn prefilled_target_keeps_explicit_transport_without_starting_network_work() {
+        let (module, _) = State::for_target("mail.example.com".into(), 1993, Protocol::Tls);
+        let crate::Module::AnalyseConnection(state) = module else {
+            panic!("expected analyser");
+        };
+        assert_eq!(state.host, "mail.example.com");
+        assert_eq!(state.port, "1993");
+        assert!(matches!(state.protocol, Some(Protocol::Tls)));
+        assert!(!state.is_running());
+        assert_eq!(state.title(), "mail.example.com:1993");
+    }
 
     #[test]
     fn first_hop_waits_for_failed_echo_in_either_completion_order() {
