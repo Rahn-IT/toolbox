@@ -357,10 +357,16 @@ fn available_results(query: &str) -> impl Iterator<Item = Message> {
 
 fn matching_tools(query: &str) -> impl Iterator<Item = (usize, &'static Tool)> {
     let query = query.trim().to_ascii_lowercase();
-    TOOLS.iter().enumerate().filter(move |(_, tool)| {
-        tool.title.to_ascii_lowercase().contains(&query)
-            || tool.keywords.iter().any(|keyword| keyword.contains(&query))
-    })
+    let mut tools: Vec<_> = TOOLS
+        .iter()
+        .enumerate()
+        .filter(|(_, tool)| {
+            tool.title.to_ascii_lowercase().contains(&query)
+                || tool.keywords.iter().any(|keyword| keyword.contains(&query))
+        })
+        .collect();
+    tools.sort_by_cached_key(|(_, tool)| tool.title.to_ascii_lowercase());
+    tools.into_iter()
 }
 
 fn result_style(theme: &Theme, status: button::Status, selected: bool) -> button::Style {
@@ -376,6 +382,27 @@ fn result_style(theme: &Theme, status: button::Status, selected: bool) -> button
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modules_are_alphabetical_and_keyboard_selection_uses_display_order() {
+        for query in ["", "email"] {
+            let titles: Vec<_> = matching_tools(query)
+                .map(|(_, tool)| tool.title.to_ascii_lowercase())
+                .collect();
+            assert!(titles.windows(2).all(|pair| pair[0] <= pair[1]));
+        }
+        let expected = matching_tools("")
+            .filter(|(_, tool)| tool.is_available())
+            .nth(1)
+            .unwrap()
+            .1
+            .title;
+        let mut search = State::new(String::new());
+        let _ = search.update(Message::NextResult);
+        let _ = search.update(Message::NextResult);
+        let (module, _) = search.update(Message::Submit).unwrap();
+        assert_eq!(module.title(), expected);
+    }
 
     #[test]
     fn connection_monitoring_search_opens_the_module() {
