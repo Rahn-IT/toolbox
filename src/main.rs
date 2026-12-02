@@ -42,6 +42,7 @@ pub mod connection_monitoring;
 mod dns;
 pub mod dns_cache;
 pub mod email_autoconfiguration;
+pub mod email_security;
 pub mod eml;
 pub mod encoder;
 mod loading;
@@ -75,6 +76,7 @@ pub enum Module {
     AnalyseConnection(analyse_connection::State),
     ConnectionMonitoring(connection_monitoring::State),
     EmailAutoconfiguration(email_autoconfiguration::State),
+    EmailSecurity(email_security::State),
     DnsCache(dns_cache::State),
     PathLengthChecker(path_length_checker::PathLengthChecker),
     Nut(nut::Nut),

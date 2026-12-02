@@ -124,6 +124,23 @@ fn generate_email_autoconfiguration_screenshots() -> Result<(), Box<dyn std::err
     ])
 }
 
+#[test]
+#[ignore = "Generates isolated email security screenshots"]
+fn generate_email_security_screenshots() -> Result<(), Box<dyn std::error::Error>> {
+    render_screens([
+        (
+            "email-security",
+            Module::EmailSecurity(crate::email_security::State::screenshot_fixture(false)),
+            1100.0,
+        ),
+        (
+            "email-security-missing",
+            Module::EmailSecurity(crate::email_security::State::screenshot_fixture(true)),
+            850.0,
+        ),
+    ])
+}
+
 fn connection_screens() -> [(&'static str, Module, f32); 3] {
     [
         (

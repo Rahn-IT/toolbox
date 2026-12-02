@@ -6,7 +6,7 @@ use iced::{
 
 use crate::{
     OpenedModule, analyse_connection, connection_monitoring, device_scan, dns_cache,
-    email_autoconfiguration,
+    email_autoconfiguration, email_security,
     encoder::{Encoder, Encoding},
     mailbox_scanner, network_scanner, nut, path_length_checker, spelling_alphabet, wake_on_lan,
 };
@@ -91,6 +91,8 @@ const TOOLS: &[Tool] = &[
         "carddav",
         "activesync",
     ]),
+    Tool::new(email_security::State::TITLE, email_security::State::new)
+        .keywords(&["email", "spf", "dmarc"]),
     Tool::new(
         analyse_connection::State::TITLE,
         analyse_connection::State::new,
