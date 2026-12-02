@@ -99,7 +99,23 @@ impl Choices {
                 (Client::EmClient, false) => "eM Client",
                 (Client::Thunderbird, _) => "Thunderbird",
             };
-            for (_, _, candidates) in winners {
+            for (source, rank, candidates) in winners {
+                let follows_srv = matches!(client, Client::EmClient) && rank.0 == 0
+                    || matches!(client, Client::Outlook) && rank.0 == 3;
+                if follows_srv {
+                    let url = reqwest::Url::parse(origin(source)).expect("ranked discovery URL");
+                    for candidate in report.candidates.iter().filter(|candidate| {
+                        matches!(&candidate.service, report::Service::Other(name) if name.eq_ignore_ascii_case("Autodiscover"))
+                            && report.sources.iter().any(|source| source.id == candidate.source && source.kind == report::Kind::Srv)
+                            && candidate.endpoint.as_ref().is_some_and(|endpoint| Some(endpoint.hostname()) == url.host_str() && Some(endpoint.port()) == url.port_or_known_default())
+                            && candidate.priority.unwrap_or(0) == rank.1
+                    }) {
+                        let labels = choices.0.entry(candidate.id).or_default();
+                        if !labels.contains(&label) {
+                            labels.push(label);
+                        }
+                    }
+                }
                 let incoming = candidates
                     .iter()
                     .copied()
@@ -348,12 +364,34 @@ mod tests {
         for id in [300, 301, 302, 303] {
             assert_eq!(choices.labels(id).collect::<Vec<_>>(), ["eM Client"]);
         }
+        assert_eq!(choices.labels(10).collect::<Vec<_>>(), ["eM Client"]);
         for id in [400, 401] {
             assert_eq!(choices.labels(id).collect::<Vec<_>>(), ["Thunderbird"]);
         }
         for id in [104, 200, 304, 402, 403, 404, 500] {
             assert!(choices.labels(id).next().is_none());
         }
+    }
+
+    #[test]
+    fn outlook_tags_the_srv_route_only_when_direct_discovery_fails() {
+        let (mut report, target) = fixture();
+        for source in report
+            .sources
+            .iter_mut()
+            .filter(|source| matches!(source.id, 1 | 2))
+        {
+            source.status = report::Status::Absent;
+        }
+        let choices = Choices::new(&report, Some(&target));
+        assert_eq!(
+            choices.labels(10).collect::<Vec<_>>(),
+            ["Outlook (POX)", "eM Client"]
+        );
+        assert_eq!(
+            choices.labels(300).collect::<Vec<_>>(),
+            ["Outlook (POX)", "eM Client"]
+        );
     }
 
     #[test]
@@ -474,6 +512,12 @@ mod tests {
         report.candidates.push(srv);
         let choices = Choices::new(&report, Some(&target));
         for id in [300, 600] {
+            assert_eq!(
+                choices.labels(id).collect::<Vec<_>>(),
+                ["eM Client (SRV pool)"]
+            );
+        }
+        for id in [10, 11] {
             assert_eq!(
                 choices.labels(id).collect::<Vec<_>>(),
                 ["eM Client (SRV pool)"]
