@@ -10,7 +10,37 @@ pub enum Error {
     Timeout,
 }
 
-/// Returns the executable's name, or `None` if the process no longer exists.
+#[cfg(windows)]
+const WINDOWS_NAME_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+try {
+    $process = Get-Process -Id __PID__ -ErrorAction Stop
+} catch {
+    if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { 'null'; exit 0 }
+    throw
+}
+$name = $process.ProcessName
+if ($name -eq 'svchost') {
+    try {
+        $services = @(Get-CimInstance Win32_Service -Filter ("ProcessId=" + $process.Id) -ErrorAction Stop)
+        $names = @($services | ForEach-Object {
+            if (-not [string]::IsNullOrWhiteSpace($_.DisplayName)) { $_.DisplayName }
+        } | Sort-Object -Unique)
+        if ($names.Count -gt 0) { $name = 'svchost — ' + ($names -join ', ') }
+    } catch { }
+} else {
+    try {
+        $description = $process.MainModule.FileVersionInfo.FileDescription
+        if (-not [string]::IsNullOrWhiteSpace($description)) { $name = $description.Trim() }
+    } catch { }
+}
+ConvertTo-Json -Compress -InputObject $name
+"#;
+
+/// Returns hosted service names or a friendly file description, falling back to
+/// the process name. Returns `None` if the process no longer exists.
+/// Shared-host service names are candidates, not attribution of an individual socket.
 /// PIDs can be reused, so this describes the process present at lookup time.
 #[cfg(windows)]
 pub async fn name(pid: u32) -> Result<Option<String>, Error> {
@@ -22,9 +52,7 @@ pub async fn name(pid: u32) -> Result<Option<String>, Error> {
     }
     let path = crate::quick_tools::system::executable("WindowsPowerShell/v1.0/powershell.exe")
         .map_err(Error::Read)?;
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); try {{ $process = Get-Process -Id {pid} -ErrorAction Stop }} catch {{ if ($_.CategoryInfo.Category -eq 'ObjectNotFound') {{ 'null'; exit 0 }}; throw }}; ConvertTo-Json -Compress -InputObject $process.ProcessName"
-    );
+    let script = WINDOWS_NAME_SCRIPT.replace("__PID__", &pid.to_string());
     let mut command = tokio::process::Command::new(path);
     command
         .args([
@@ -69,6 +97,66 @@ pub async fn name(_pid: u32) -> Result<Option<String>, Error> {
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_display_names_prefer_descriptions_and_service_names_with_fallbacks() {
+        let path = crate::quick_tools::system::executable("WindowsPowerShell/v1.0/powershell.exe")
+            .unwrap();
+        for (process, description, services, expected) in [
+            (
+                "application",
+                "Friendly Application",
+                "",
+                "Friendly Application",
+            ),
+            ("application", "   ", "", "application"),
+            (
+                "svchost",
+                "Generic Service Host",
+                "[pscustomobject]@{DisplayName='Zulu Service'}; [pscustomobject]@{DisplayName='Alpha Service'}; [pscustomobject]@{DisplayName='Alpha Service'}",
+                "svchost — Alpha Service, Zulu Service",
+            ),
+            (
+                "svchost",
+                "Generic Service Host",
+                "throw 'Service lookup denied'",
+                "svchost",
+            ),
+            ("svchost", "Generic Service Host", "", "svchost"),
+        ] {
+            let mocks = format!(
+                "function Get-Process {{ param($Id, $ErrorAction) [pscustomobject]@{{Id=$Id; ProcessName='{process}'; MainModule=[pscustomobject]@{{FileVersionInfo=[pscustomobject]@{{FileDescription='{description}'}}}}}} }}\nfunction Get-CimInstance {{ param($ClassName, $Filter, $ErrorAction) {services} }}\n"
+            );
+            let script = mocks + &WINDOWS_NAME_SCRIPT.replace("__PID__", "1234");
+            let mut command = tokio::process::Command::new(&path);
+            command
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &script,
+                ])
+                .creation_flags(0x0800_0000)
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<Option<String>>(&output.stdout)
+                    .unwrap()
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+    }
 
     #[tokio::test]
     async fn finds_own_program_name() {
