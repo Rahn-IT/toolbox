@@ -11,9 +11,9 @@ use iced::{
 
 use crate::action::Action;
 use crate::{
-    Module, analyse_connection, device_scan, dns_cache, email_autoconfiguration, encoder,
-    mailbox_scanner, network_scanner, nut, path_length_checker, search, spelling_alphabet,
-    wake_on_lan,
+    Module, analyse_connection, connection_monitoring, device_scan, dns_cache,
+    email_autoconfiguration, encoder, mailbox_scanner, network_scanner, nut, path_length_checker,
+    search, spelling_alphabet, wake_on_lan,
 };
 #[cfg(windows)]
 use crate::{quick_install, quick_tools};
@@ -35,6 +35,7 @@ pub enum TabMessage {
     Encoder(encoder::Message),
     SpellingAlphabet(spelling_alphabet::Message),
     AnalyseConnection(analyse_connection::Message),
+    ConnectionMonitoring(connection_monitoring::Message),
     EmailAutoconfiguration(email_autoconfiguration::Message),
     DnsCache(dns_cache::Message),
     PathLengthChecker(path_length_checker::Message),
@@ -335,6 +336,9 @@ impl TabManager {
             (Module::DnsCache(state), TabMessage::DnsCache(message)) => {
                 Action::Task(state.update(message).map(TabMessage::DnsCache))
             }
+            (Module::ConnectionMonitoring(state), TabMessage::ConnectionMonitoring(message)) => {
+                Action::Task(state.update(message).map(TabMessage::ConnectionMonitoring))
+            }
             (Module::PathLengthChecker(state), TabMessage::PathLengthChecker(message)) => {
                 state.update(message).map(TabMessage::PathLengthChecker)
             }
@@ -459,8 +463,9 @@ impl Module {
             Self::Encoder(state) => state.title(),
             Self::SpellingAlphabet(_) => spelling_alphabet::State::TITLE,
             Self::AnalyseConnection(state) => state.title(),
-            Self::EmailAutoconfiguration(_) => email_autoconfiguration::State::TITLE,
+            Self::EmailAutoconfiguration(state) => state.title(),
             Self::DnsCache(_) => dns_cache::State::TITLE,
+            Self::ConnectionMonitoring(_) => connection_monitoring::State::TITLE,
             Self::PathLengthChecker(_) => path_length_checker::PathLengthChecker::TITLE,
             Self::Nut(_) => nut::Nut::TITLE,
             Self::WakeOnLan(_) => wake_on_lan::State::TITLE,
@@ -486,6 +491,7 @@ impl Module {
                 state.view().map(TabMessage::EmailAutoconfiguration)
             }
             Self::DnsCache(state) => state.view().map(TabMessage::DnsCache),
+            Self::ConnectionMonitoring(state) => state.view().map(TabMessage::ConnectionMonitoring),
             Self::PathLengthChecker(state) => state.view().map(TabMessage::PathLengthChecker),
             Self::Nut(state) => state.view().map(TabMessage::Nut),
             Self::WakeOnLan(state) => state.view().map(TabMessage::WakeOnLan),

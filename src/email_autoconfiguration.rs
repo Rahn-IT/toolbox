@@ -67,6 +67,12 @@ pub struct State {
 impl State {
     pub const TITLE: &'static str = "Email Autoconfiguration Check";
 
+    pub(crate) fn title(&self) -> &str {
+        self.target.as_ref().map_or(Self::TITLE, |target| {
+            target.mailbox().unwrap_or_else(|| target.domain())
+        })
+    }
+
     pub fn new() -> crate::OpenedModule {
         (
             crate::Module::EmailAutoconfiguration(Self::default()),

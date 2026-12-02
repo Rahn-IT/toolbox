@@ -38,6 +38,7 @@ fn install_tls_provider() {
 pub mod action;
 pub mod analyse_connection;
 mod arp;
+pub mod connection_monitoring;
 mod dns;
 pub mod dns_cache;
 pub mod email_autoconfiguration;
@@ -72,6 +73,7 @@ pub enum Module {
     Encoder(encoder::Encoder),
     SpellingAlphabet(spelling_alphabet::State),
     AnalyseConnection(analyse_connection::State),
+    ConnectionMonitoring(connection_monitoring::State),
     EmailAutoconfiguration(email_autoconfiguration::State),
     DnsCache(dns_cache::State),
     PathLengthChecker(path_length_checker::PathLengthChecker),

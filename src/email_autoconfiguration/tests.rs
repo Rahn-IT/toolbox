@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn tab_title_uses_the_discovery_target_until_the_input_is_edited() {
+    let mut state = State::default();
+    assert_eq!(state.title(), State::TITLE);
+    for (input, expected) in [
+        (" Alice@EXAMPLE.com ", "Alice@example.com"),
+        ("EXAMPLE.com", "example.com"),
+    ] {
+        let _ = state.update(Message::InputEdited(input.into()));
+        assert_eq!(state.title(), State::TITLE);
+        let _ = state.update(Message::Discover);
+        assert!(state.running);
+        assert_eq!(state.title(), expected);
+        let _ = state.update(Message::Finished(state.run, discovery::Result::default()));
+        assert!(!state.running);
+        assert_eq!(state.title(), expected);
+        state.cancel();
+        assert_eq!(state.title(), expected);
+    }
+    let _ = state.update(Message::InputEdited("invalid input".into()));
+    let _ = state.update(Message::Discover);
+    assert_eq!(state.title(), State::TITLE);
+}
+
+#[test]
 fn microsoft_365_challenge_approves_the_outlook_group_with_one_button() {
     let mut state = State::default();
     let _ = state.update(Message::InputEdited("alice@example.com".into()));

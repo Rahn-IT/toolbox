@@ -77,6 +77,16 @@ fn generate_connection_screenshots() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+#[ignore = "Generates the isolated connection monitoring screenshot"]
+fn generate_connection_monitoring_screenshot() -> Result<(), Box<dyn std::error::Error>> {
+    render_screens([(
+        "connection-monitoring",
+        Module::ConnectionMonitoring(crate::connection_monitoring::State::screenshot_fixture()),
+        850.0,
+    )])
+}
+
+#[test]
 #[ignore = "Generates isolated email discovery and domain approval screenshots"]
 fn generate_email_autoconfiguration_screenshots() -> Result<(), Box<dyn std::error::Error>> {
     use crate::email_autoconfiguration::State;

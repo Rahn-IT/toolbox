@@ -5,7 +5,8 @@ use iced::{
 };
 
 use crate::{
-    OpenedModule, analyse_connection, device_scan, dns_cache, email_autoconfiguration,
+    OpenedModule, analyse_connection, connection_monitoring, device_scan, dns_cache,
+    email_autoconfiguration,
     encoder::{Encoder, Encoding},
     mailbox_scanner, network_scanner, nut, path_length_checker, spelling_alphabet, wake_on_lan,
 };
@@ -117,6 +118,11 @@ const TOOLS: &[Tool] = &[
         "https",
         "tls",
     ]),
+    Tool::new(
+        connection_monitoring::State::TITLE,
+        connection_monitoring::State::new,
+    )
+    .keywords(&["tcp", "sockets", "open connections"]),
     Tool::new(dns_cache::State::TITLE, dns_cache::State::new).keywords(&[
         "displaydns",
         "resolvectl",
@@ -368,6 +374,18 @@ fn result_style(theme: &Theme, status: button::Status, selected: bool) -> button
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_monitoring_search_opens_the_module() {
+        let mut search = State::new("connection monitoring".into());
+        let Some((crate::Module::ConnectionMonitoring(state), _)) = search.update(Message::Submit)
+        else {
+            panic!("expected Connection monitoring");
+        };
+        let mut ui = iced_test::simulator(state.view());
+        assert!(ui.find("Refresh").is_ok());
+        assert!(ui.find("Checking").is_ok());
+    }
 
     #[test]
     fn cache_clear_and_flush_queries_find_the_dns_cache_tool() {
