@@ -9,6 +9,7 @@ use std::{
 pub fn is_open(state: &str) -> bool {
     !matches!(state, "Listen" | "Closed" | "TimeWait" | "DeleteTcb")
 }
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
@@ -19,7 +20,7 @@ use linux as platform;
 use windows as platform;
 
 mod worker;
-pub use worker::{Event, watch};
+pub use worker::{ObservedConnection, TargetUpdate, shutdown, target_watch};
 
 #[cfg(any(windows, target_os = "linux"))]
 pub fn connections() -> Result<Vec<Connection>, Error> {

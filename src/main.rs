@@ -25,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .subscription(TabManager::subscription)
         .run();
+    tcp_statistics::shutdown();
     dns::shutdown_worker();
     result?;
     Ok(())

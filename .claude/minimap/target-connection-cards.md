@@ -7,7 +7,7 @@
 ## Checklist
 
 - [x] Phase 1 — Group connection rows by target
-- [ ] Phase 2 — Share native collection fairly across connections
+- [x] Phase 2 — Share native collection fairly across connections
 - [ ] Phase 3 — Follow target membership and render compact cards
 - [ ] Phase 4 — Verify lifecycle, scheduling and presentation
 
@@ -73,7 +73,7 @@ Aggregate target statistics, inferring which connection replaces another, progra
 ### Phase 2 — Share native collection fairly across connections
 
 **Goal**: Fairly schedule connections without one permanent native worker per connection or a four-registration lifetime cap, subject to native calls returning.
-**Files**: `src/tcp_statistics/worker.rs`, `src/tcp_statistics.rs`, new small service/scheduler test files as needed.
+**Files**: `src/tcp_statistics/worker.rs`, `src/tcp_statistics.rs`, new small service/scheduler test files as needed, and a shutdown call in `src/main.rs` after iced exits.
 **Steps**:
 1. Replace the single-connection lifetime-permit loop with a lazily initialized monitoring-only worker service (initially four native workers), not a generic pool or application-startup redesign. Keep native Session maps local to their assigned worker from open through Drop. Assign each target registration to a worker; workers interleave membership checks and due connection samples in round-robin order across registrations/connections, rather than monopolizing a worker for a whole connection lifetime.
 2. Expose a safe async/stream helper so callers do not manage mpsc/oneshot details. Keep at most one pending/due operation per connection and one membership check per registration. Bounded command/result delivery must coalesce obsolete sample work and allow cancellation/terminal cleanup even under consumer backpressure. Control/lifecycle state must remain recoverable when sample delivery is coalesced; sequence gaps reset derived-rate baselines.
@@ -82,6 +82,7 @@ Aggregate target statistics, inferring which connection replaces another, progra
 5. Membership and collection are independent: a failed enumeration never marks all connections closed. Apply the shared terminal-state policy from Phase 1; a terminal row, missing key in a successful authoritative snapshot, or native Gone/Replaced closes the old lifetime. A SynSent key that later becomes Established gets an initial eligible collection attempt. Permission/unsupported/protocol/system collection failures leave the observed connection open with a collection-error status; do not retry an unchanged failure every poll. A replacement key receives a new session.
 6. Stamp observations/events at acquisition and give each registration ordered revisions. A snapshot acquired before a later terminal observation cannot resurrect that key; retain per-key terminal ordering within the registration, with bounded tombstones tied to snapshot revisions/in-flight work rather than unbounded history. Sample gaps remain distinguishable from lifecycle events. Test out-of-order snapshots as well as late samples.
 7. Interleave overdue membership checks with individual sample operations; do not drain an ever-growing sample backlog before refreshing membership. Use bounded work turns and skip missed ticks. Test expensive returning samples with a continuously due backlog: every ready registration must still receive membership checks, and queued samples must not prevent cancellation. A target remains assigned to one worker initially; measure a busy single-target case rather than assuming four workers accelerate it.
+8. On application exit, request worker shutdown and join after iced returns so native sessions are dropped before process termination. This is a focused shutdown hook, with no startup redesign. In-flight Windows calls can delay shutdown; do not claim forced cancellation or a hard exit deadline.
 **Exit criteria**: Deterministic fake-backend tests prove sampling progress for >4 connections and >4 target registrations when calls return, membership progress under expensive sample load, cancellation/cleanup thread ownership, slow/blocked-consumer behavior, no operation overlap, fair work selection and no false closures on failed enumeration. Injected native resource exhaustion yields collection errors while membership/counts remain intact.
 
 ### Phase 3 — Follow target membership and render compact cards
