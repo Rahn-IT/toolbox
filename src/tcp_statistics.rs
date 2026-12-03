@@ -9,6 +9,16 @@ use std::{
 mod linux;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(windows)]
+use windows as platform;
+
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn connections() -> Result<Vec<Connection>, Error> {
+    platform::connections()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {
@@ -67,5 +77,4 @@ pub enum Error {
     #[error("{0}")]
     System(String),
 }
-
 

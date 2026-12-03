@@ -8,7 +8,7 @@
 
 - [x] Phase 1 — Define the session model and verify chart integration
 - [x] Phase 2 — Collect Windows per-connection statistics
-- [ ] Phase 3 — Collect Linux per-connection statistics
+- [x] Phase 3 — Collect Linux per-connection statistics
 - [ ] Phase 4 — Connect row selection to the monitoring screen
 - [ ] Phase 5 — Render time-series charts and verify the complete flow
 
@@ -153,5 +153,6 @@ Round 1 — 2026-12-03: reviewer read actual monitoring, native-helper and chart
 3. High: separate list and metadata snapshots could graft a new lifetime onto a stale row. Native rows now supply authoritative endpoints/state/token together; PID/name enrichment follows. Also documented the remaining Windows tuple-only setter race rather than promising atomic lifetime binding.
 4. Medium: current Linux listing loses IPv6 scopes. Made native scope preservation and distinct-interface link-local fixtures explicit acceptance criteria on both platforms.
 5. Low: a sample count is not a time window. Specified ten-minute age eviction plus a 600-sample cap; retransmission chart units now explicitly say segments per sample interval.
+
 
 
