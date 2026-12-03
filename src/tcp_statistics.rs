@@ -7,6 +7,9 @@ use std::{
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod windows;
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {
     pub local: SocketAddr,
@@ -64,4 +67,5 @@ pub enum Error {
     #[error("{0}")]
     System(String),
 }
+
 
