@@ -79,11 +79,32 @@ fn generate_connection_screenshots() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 #[ignore = "Generates the isolated connection monitoring screenshot"]
 fn generate_connection_monitoring_screenshot() -> Result<(), Box<dyn std::error::Error>> {
-    render_screens([(
-        "connection-monitoring",
-        Module::ConnectionMonitoring(crate::connection_monitoring::State::screenshot_fixture()),
-        850.0,
-    )])
+    render_screens(
+        [(
+            "connection-monitoring",
+            Module::ConnectionMonitoring(crate::connection_monitoring::State::screenshot_fixture()),
+            850.0,
+        )]
+        .into_iter()
+        .chain(
+            [
+                ("connection-monitoring-active", "active"),
+                ("connection-monitoring-idle", "idle"),
+                ("connection-monitoring-missing", "missing"),
+                ("connection-monitoring-closed", "closed"),
+            ]
+            .into_iter()
+            .map(|(name, kind)| {
+                (
+                    name,
+                    Module::ConnectionMonitoring(
+                        crate::connection_monitoring::State::screenshot_monitoring_fixture(kind),
+                    ),
+                    850.0,
+                )
+            }),
+        ),
+    )
 }
 
 #[test]
