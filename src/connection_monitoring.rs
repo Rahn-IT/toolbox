@@ -9,7 +9,7 @@ use futures_util::StreamExt;
 
 use iced::{
     Element, Length, Task,
-    widget::{button, column, container, row, rule, scrollable, text},
+    widget::{button, column, container, row, rule, scrollable, text, text_input},
 };
 
 use crate::{Module, OpenedModule, tab_manager::TabMessage};
@@ -44,6 +44,7 @@ pub enum Error {
 #[derive(Clone, Debug)]
 pub enum Message {
     Refresh,
+    Search(String),
     Loaded(Result<Vec<Entry>, Error>),
     NameLoaded(u64, u32, Option<String>),
     Select(Entry),
@@ -58,6 +59,7 @@ pub struct State {
     name_task: Option<iced::task::Handle>,
     monitoring: Option<Box<monitoring::State>>,
     session: u64,
+    search: String,
 }
 
 impl State {
@@ -117,6 +119,7 @@ impl State {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Search(search) => self.search = search,
             Message::Select(entry) if self.monitoring.is_none() => {
                 self.session += 1;
                 let program = entry.pid.map(|pid| {
@@ -190,14 +193,32 @@ impl State {
                 .map(move |message| Message::Monitoring(session, message));
         }
         let controls = row![
+            text_input("Search addresses, ports or programs", &self.search)
+                .on_input(Message::Search)
+                .width(Length::Fill),
             button("Refresh").on_press_maybe(self.entries.is_some().then_some(Message::Refresh))
-        ];
+        ]
+        .spacing(12);
         let results: Element<'_, Message> = match &self.entries {
             None => crate::analyse_connection::check_view::checking(),
             Some(Err(error)) => text(error.to_string()).into(),
             Some(Ok(entries)) if entries.is_empty() => text("No open TCP connections.").into(),
             Some(Ok(entries)) => {
-                let rows = column(entries.iter().map(|entry| {
+                let query = self.search.trim().to_lowercase();
+                let entries: Vec<_> = entries
+                    .iter()
+                    .filter(|entry| self.matches(entry, &query))
+                    .collect();
+                if entries.is_empty() {
+                    return container(
+                        column![controls, text("No matching connections.")].spacing(16),
+                    )
+                    .padding(24)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into();
+                }
+                let rows = column(entries.into_iter().map(|entry| {
                     button(
                         row![
                             text(entry.local.to_string()).width(Length::Fill),
@@ -244,6 +265,20 @@ impl State {
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
+    }
+
+    fn matches(&self, entry: &Entry, query: &str) -> bool {
+        query.is_empty()
+            || entry.local.to_string().to_lowercase().contains(query)
+            || entry.remote.to_string().to_lowercase().contains(query)
+            || entry.pid.is_some_and(|pid| {
+                pid.to_string().contains(query)
+                    || self
+                        .names
+                        .get(&pid)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|name| name.to_lowercase().contains(query))
+            })
     }
 }
 
