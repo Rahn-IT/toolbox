@@ -381,12 +381,12 @@ fn leases() -> &'static Mutex<BTreeMap<Key, Lease>> {
     LEASES.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-pub(super) struct Session {
+pub(crate) struct Session {
     key: Key,
 }
 
 impl Session {
-    pub(super) fn open(key: &Key) -> Result<Self, Error> {
+    pub(crate) fn open(key: &Key) -> Result<Self, Error> {
         let mut leases = leases()
             .lock()
             .map_err(|_| Error::System("TCP statistics lease lock poisoned".into()))?;
@@ -439,7 +439,7 @@ impl Session {
         Ok(Self { key: key.clone() })
     }
 
-    pub(super) fn sample(&mut self) -> Result<Sample, Error> {
+    pub(crate) fn sample(&mut self) -> Result<Sample, Error> {
         let row = verified(&self.key)?;
         let data = get::<TCP_ESTATS_DATA_ROD_v0>(row, Group::Data);
         let path = get::<TCP_ESTATS_PATH_ROD_v0>(row, Group::Path);

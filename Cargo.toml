@@ -12,6 +12,7 @@ open = "5.4.5"
 rfd = "0.18.0"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
+uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }

@@ -2,7 +2,7 @@
 
 **Slug**: target-connection-cards
 **Created**: 2026-12-03
-**Status**: Implementation in progress; direct phase execution because dispatch-loop is unavailable
+**Status**: Superseded at user request. Monitoring implementation removed; native collectors and initial list retained. Do not execute this plan.
 
 ## Checklist
 

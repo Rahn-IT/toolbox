@@ -5,9 +5,17 @@ mod linux;
 
 #[cfg(any(windows, target_os = "linux"))]
 pub(super) async fn read() -> Result<Vec<Entry>, Error> {
-    tokio::task::spawn_blocking(|| {
-        let connections =
-            crate::tcp_statistics::connections().map_err(|error| Error::Read(error.to_string()))?;
+    let connections = tokio::task::spawn_blocking(crate::tcp_statistics::connections)
+        .await
+        .map_err(|error| Error::Read(error.to_string()))?
+        .map_err(|error| Error::Read(error.to_string()))?;
+    enrich(connections).await
+}
+
+pub(super) async fn enrich(
+    connections: Vec<crate::tcp_statistics::Connection>,
+) -> Result<Vec<Entry>, Error> {
+    tokio::task::spawn_blocking(move || {
         let entries = connections
             .into_iter()
             .map(|connection| {
@@ -23,16 +31,16 @@ pub(super) async fn read() -> Result<Vec<Entry>, Error> {
             .collect::<Vec<_>>();
         #[cfg(target_os = "linux")]
         let mut entries = linux::with_pids(entries, std::path::Path::new("/proc"));
-        #[cfg(windows)]
+        #[cfg(not(target_os = "linux"))]
         let mut entries = entries
             .into_iter()
             .map(|(entry, _)| entry)
             .collect::<Vec<_>>();
         entries.sort();
-        Ok(entries)
+        entries
     })
     .await
-    .map_err(|error| Error::Read(error.to_string()))?
+    .map_err(|error| Error::Read(error.to_string()))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

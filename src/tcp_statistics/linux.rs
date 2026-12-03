@@ -27,13 +27,13 @@ pub(super) fn connections() -> Result<Vec<Connection>, Error> {
     Ok(rows)
 }
 
-pub(super) struct Session {
+pub(crate) struct Session {
     socket: Socket,
     key: Key,
 }
 
 impl Session {
-    pub(super) fn open(key: &Key) -> Result<Self, Error> {
+    pub(crate) fn open(key: &Key) -> Result<Self, Error> {
         if !matches!(key.identity, Identity::Linux { .. }) {
             return Err(Error::Unsupported("Unavailable connection identity".into()));
         }
@@ -72,7 +72,7 @@ impl Session {
         Ok(row)
     }
 
-    pub(super) fn sample(&mut self) -> Result<Sample, Error> {
+    pub(crate) fn sample(&mut self) -> Result<Sample, Error> {
         let row = match self.selected() {
             Err(Error::Timeout) => {
                 // Discard late replies with the timed-out request's sequence.

@@ -1,8 +1,8 @@
-﻿# Minimap: Click a connection to monitor TCP statistics
+# Minimap: Click a connection to monitor TCP statistics
 
 **Slug**: connection-statistics
 **Created**: 2026-12-03
-**Status**: Implemented; elevated Windows live-counter verification remains manual
+**Status**: Superseded at user request. Monitoring implementation removed; native collectors and initial list retained. Do not execute this plan.
 
 ## Checklist
 

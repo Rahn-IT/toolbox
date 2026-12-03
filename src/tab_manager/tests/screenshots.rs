@@ -79,34 +79,29 @@ fn generate_connection_screenshots() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 #[ignore = "Generates the isolated connection monitoring screenshot"]
 fn generate_connection_monitoring_screenshot() -> Result<(), Box<dyn std::error::Error>> {
-    render_screens(
-        [(
+    render_screens([
+        (
             "connection-monitoring",
             Module::ConnectionMonitoring(crate::connection_monitoring::State::screenshot_fixture()),
             850.0,
-        )]
-        .into_iter()
-        .chain(
-            [
-                ("connection-monitoring-active", "active"),
-                ("connection-monitoring-idle", "idle"),
-                ("connection-monitoring-missing", "missing"),
-                ("connection-monitoring-closed", "closed"),
-            ]
-            .into_iter()
-            .map(|(name, kind)| {
-                (
-                    name,
-                    Module::ConnectionMonitoring(
-                        crate::connection_monitoring::State::screenshot_monitoring_fixture(kind),
-                    ),
-                    850.0,
-                )
-            }),
         ),
-    )
+        (
+            "connection-monitoring-cards",
+            Module::ConnectionMonitoring(
+                crate::connection_monitoring::State::screenshot_monitoring_fixture(),
+            ),
+            850.0,
+        ),
+    ])?;
+    render_screens_sized([(
+        "connection-monitoring-cards-minimum",
+        Module::ConnectionMonitoring(
+            crate::connection_monitoring::State::screenshot_monitoring_fixture(),
+        ),
+        1150.0,
+        700.0,
+    )])
 }
-
 #[test]
 #[ignore = "Generates isolated email discovery and domain approval screenshots"]
 fn generate_email_autoconfiguration_screenshots() -> Result<(), Box<dyn std::error::Error>> {
@@ -185,6 +180,16 @@ fn connection_screens() -> [(&'static str, Module, f32); 3] {
 fn render_screens(
     screens: impl IntoIterator<Item = (&'static str, Module, f32)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    render_screens_sized(
+        screens
+            .into_iter()
+            .map(|(name, module, height)| (name, module, 1400.0, height)),
+    )
+}
+
+fn render_screens_sized(
+    screens: impl IntoIterator<Item = (&'static str, Module, f32, f32)>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = root.join("screenshots");
     let staging = root
@@ -193,11 +198,11 @@ fn render_screens(
     fs::create_dir_all(&output)?;
     fs::create_dir_all(&staging)?;
 
-    for (name, module, height) in screens {
+    for (name, module, width, height) in screens {
         let mut app = TabManager::default();
         app.tabs.insert(0, module);
         let mut simulator =
-            iced_test::Simulator::with_size(Settings::default(), (1400.0, height), app.view());
+            iced_test::Simulator::with_size(Settings::default(), (width, height), app.view());
 
         // iced adds a renderer suffix and only writes missing images. An empty staging
         // directory lets every run regenerate images while keeping published names stable.

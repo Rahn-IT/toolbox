@@ -11,20 +11,35 @@ pub fn is_open(state: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "Native collectors retained for the monitoring rewrite."
+)]
 mod linux;
 #[cfg(windows)]
+#[allow(
+    dead_code,
+    reason = "Native collectors retained for the monitoring rewrite."
+)]
 mod windows;
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(windows)]
 use windows as platform;
 
-mod worker;
-pub use worker::{ObservedConnection, TargetUpdate, shutdown, target_watch};
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) use platform::Session;
 
 #[cfg(any(windows, target_os = "linux"))]
 pub fn connections() -> Result<Vec<Connection>, Error> {
     platform::connections()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn connections() -> Result<Vec<Connection>, Error> {
+    Err(Error::Unsupported(
+        "Connection listing is not supported on this platform.".into(),
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

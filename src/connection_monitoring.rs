@@ -14,12 +14,10 @@ use iced::{
 
 use crate::{Module, OpenedModule, tab_manager::TabMessage};
 
-mod charts;
 mod connections;
-mod history;
 mod monitoring;
-mod targets;
 pub mod process;
+mod targets;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Entry {
@@ -48,8 +46,14 @@ pub enum Message {
     Search(String),
     Loaded(Result<Vec<Entry>, Error>),
     NameLoaded(u64, u32, Option<String>),
-    Select(Entry),
-    Monitoring(u64, monitoring::Message),
+    Select(SocketAddr),
+    Back,
+    Enumerated(
+        uuid::Uuid,
+        Result<Vec<crate::tcp_statistics::Connection>, crate::tcp_statistics::Error>,
+    ),
+    EnumerationStopped(uuid::Uuid),
+    ConnectionUpdate(uuid::Uuid, monitoring::Message),
 }
 
 #[derive(Default)]
@@ -58,25 +62,27 @@ pub struct State {
     names: BTreeMap<u32, Option<String>>,
     run: u64,
     name_task: Option<iced::task::Handle>,
-    monitoring: Option<Box<monitoring::State>>,
-    session: u64,
+    monitoring: Option<monitoring::State>,
     search: String,
+    groups: Vec<targets::Group>,
 }
 
 impl State {
     pub const TITLE: &'static str = "Connection monitoring";
 
     #[cfg(test)]
-    pub(crate) fn screenshot_monitoring_fixture(kind: &str) -> Self {
-        let mut state = Self::screenshot_fixture();
-        let entry = state.entries.as_ref().unwrap().as_ref().unwrap()[1].clone();
-        state.monitoring = Some(Box::new(monitoring::State::screenshot_fixture(entry, kind)));
-        state
+    pub(crate) fn screenshot_monitoring_fixture() -> Self {
+        Self {
+            monitoring: Some(monitoring::State::screenshot_fixture(
+                "203.0.113.20:443".parse().unwrap(),
+            )),
+            ..Self::default()
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn screenshot_fixture() -> Self {
-        Self {
+        let mut state = Self {
             entries: Some(Ok([
                 ("127.0.0.1:8080", "0.0.0.0:0", "Listen", Some(1250)),
                 (
@@ -84,6 +90,12 @@ impl State {
                     "203.0.113.20:443",
                     "Established",
                     Some(2480),
+                ),
+                (
+                    "192.0.2.10:51845",
+                    "203.0.113.20:443",
+                    "Established",
+                    Some(1250),
                 ),
                 ("192.0.2.10:51843", "203.0.113.30:993", "CloseWait", None),
                 (
@@ -107,7 +119,9 @@ impl State {
                 (2480, Some("firefox".into())),
             ]),
             ..Self::default()
-        }
+        };
+        state.regroup();
+        state
     }
 
     pub fn new() -> OpenedModule {
@@ -120,37 +134,48 @@ impl State {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Search(search) => self.search = search,
-            Message::Select(entry) if self.monitoring.is_none() => {
-                self.session += 1;
-                let program = entry.pid.map(|pid| {
-                    self.names
-                        .get(&pid)
-                        .and_then(Option::as_ref)
-                        .cloned()
-                        .unwrap_or_else(|| pid.to_string())
-                });
-                let (state, task) = monitoring::State::new(entry, program);
-                self.monitoring = Some(Box::new(state));
-                let session = self.session;
-                return task.map(move |message| Message::Monitoring(session, message));
+            Message::Search(search) => {
+                self.search = search;
+                self.regroup();
             }
-            Message::Monitoring(session, monitoring::Message::Back) if session == self.session => {
+            Message::Select(remote) if self.monitoring.is_none() => {
+                let state = monitoring::State::new(remote);
+                let id = state.id;
+                let task = Task::sip(
+                    monitoring::enumerate(state.cancel.clone()),
+                    move |connections| Message::Enumerated(id, connections),
+                    move |()| Message::EnumerationStopped(id),
+                );
+                self.monitoring = Some(state);
+                return task;
+            }
+            Message::Back => {
                 self.monitoring = None;
-                self.session += 1;
-                return self.update(Message::Refresh);
             }
-            Message::Monitoring(session, message) if session == self.session => {
+            Message::Select(_) => {}
+            Message::Enumerated(id, _)
+            | Message::EnumerationStopped(id)
+            | Message::ConnectionUpdate(id, _)
+                if self.monitoring.as_ref().is_none_or(|state| state.id != id) => {}
+            Message::Enumerated(id, Ok(connections)) => {
+                if let Some(state) = self.monitoring.as_mut() {
+                    return state
+                        .snapshot(connections)
+                        .map(move |message| Message::ConnectionUpdate(id, message));
+                }
+            }
+            Message::ConnectionUpdate(_, message) => {
                 if let Some(state) = self.monitoring.as_mut() {
                     state.update(message);
                 }
             }
-            Message::Select(_) | Message::Monitoring(..) => {}
+            Message::Enumerated(_, Err(_)) | Message::EnumerationStopped(_) => {}
             Message::Refresh if self.entries.is_some() => {
                 self.name_task = None;
                 self.run += 1;
                 self.names.clear();
                 self.entries = None;
+                self.groups.clear();
                 return Task::perform(connections::read(), Message::Loaded);
             }
             Message::Loaded(entries) => {
@@ -164,6 +189,7 @@ impl State {
                     .filter_map(|entry| entry.pid)
                     .collect();
                 self.entries = Some(entries);
+                self.regroup();
                 if !pids.is_empty() {
                     let run = self.run;
                     let lookups = futures_util::stream::iter(pids)
@@ -179,6 +205,7 @@ impl State {
             }
             Message::NameLoaded(run, pid, name) if run == self.run => {
                 self.names.insert(pid, name);
+                self.regroup();
             }
             Message::NameLoaded(..) => {}
             Message::Refresh => {}
@@ -188,10 +215,18 @@ impl State {
 
     pub fn view(&self) -> Element<'_, Message> {
         if let Some(state) = &self.monitoring {
-            let session = self.session;
-            return state
-                .view()
-                .map(move |message| Message::Monitoring(session, message));
+            return container(
+                column![
+                    button("Back to connections").on_press(Message::Back),
+                    text(state.remote.to_string()).size(20),
+                    state.view(),
+                ]
+                .spacing(16),
+            )
+            .padding(24)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
         }
         let controls = row![
             text_input("Search addresses, ports or programs", &self.search)
@@ -204,51 +239,34 @@ impl State {
             None => crate::analyse_connection::check_view::checking(),
             Some(Err(error)) => text(error.to_string()).into(),
             Some(Ok(entries)) if entries.is_empty() => text("No open TCP connections.").into(),
-            Some(Ok(entries)) => {
-                let query = self.search.trim().to_lowercase();
-                let entries: Vec<_> = entries
-                    .iter()
-                    .filter(|entry| self.matches(entry, &query))
-                    .collect();
-                if entries.is_empty() {
-                    return container(
-                        column![controls, text("No matching connections.")].spacing(16),
-                    )
-                    .padding(24)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .into();
-                }
-                let rows = column(entries.into_iter().map(|entry| {
+            Some(Ok(_)) if self.groups.is_empty() => text(if self.search.trim().is_empty() {
+                "No open TCP connections."
+            } else {
+                "No matching targets."
+            })
+            .into(),
+            Some(Ok(_)) => {
+                let rows = column(self.groups.iter().map(|group| {
                     button(
                         row![
-                            text(entry.local.to_string()).width(Length::Fill),
-                            text(entry.remote.to_string()).width(Length::Fill),
-                            text(&entry.state).width(160),
-                            container(match entry.pid {
-                                Some(pid) => match self.names.get(&pid) {
-                                    Some(Some(name)) => text(name).into(),
-                                    Some(None) | None => text(pid.to_string()).into(),
-                                },
-                                None => Element::from(text("—")),
-                            })
-                            .width(Length::Fill),
+                            text(group.remote.to_string()).width(Length::Fill),
+                            text(group.members.len().to_string()).width(130),
+                            text(&group.programs).width(Length::Fill),
                         ]
                         .spacing(12),
                     )
                     .padding([8, 12])
                     .width(Length::Fill)
                     .style(button::secondary)
-                    .on_press(Message::Select(entry.clone()))
+                    .on_press(Message::Select(group.remote))
                     .into()
                 }))
                 .spacing(6);
                 column![
                     container(
                         row![
-                            text("Local address").width(Length::Fill),
-                            text("Remote address").width(Length::Fill),
-                            text("State").width(160),
+                            text("Target IP:port").width(Length::Fill),
+                            text("Connections").width(130),
                             text("Program").width(Length::Fill),
                         ]
                         .spacing(12)
@@ -268,18 +286,11 @@ impl State {
             .into()
     }
 
-    fn matches(&self, entry: &Entry, query: &str) -> bool {
-        query.is_empty()
-            || entry.local.to_string().to_lowercase().contains(query)
-            || entry.remote.to_string().to_lowercase().contains(query)
-            || entry.pid.is_some_and(|pid| {
-                pid.to_string().contains(query)
-                    || self
-                        .names
-                        .get(&pid)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|name| name.to_lowercase().contains(query))
-            })
+    fn regroup(&mut self) {
+        self.groups = match &self.entries {
+            Some(Ok(entries)) => targets::groups(entries, &self.names, &self.search),
+            _ => Vec::new(),
+        };
     }
 }
 
@@ -321,24 +332,13 @@ mod tests {
     }
 
     #[test]
-    fn row_selection_switches_view_and_back_rejects_stale_session_messages() {
+    fn selecting_a_target_creates_only_the_monitoring_scaffold() {
         let mut state = State::screenshot_fixture();
-        let entry = state.entries.as_ref().unwrap().as_ref().unwrap()[1].clone();
-        let _ = state.update(Message::Select(entry));
-        assert!(state.monitoring.is_some());
-        let session = state.session;
-        let mut ui = iced_test::simulator(state.view());
-        assert!(ui.find("Back to connections").is_ok());
-        drop(ui);
-        let _ = state.update(Message::Monitoring(session, monitoring::Message::Back));
+        let remote = state.groups[0].remote;
+        let _ = state.update(Message::Select(remote));
+        assert_eq!(state.monitoring.as_ref().unwrap().remote, remote);
+        let _ = state.update(Message::Back);
         assert!(state.monitoring.is_none());
-        assert!(state.entries.is_none());
-        let _ = state.update(Message::Monitoring(
-            session,
-            monitoring::Message::Event(crate::tcp_statistics::Event::Stopped(
-                crate::tcp_statistics::Error::Gone,
-            )),
-        ));
-        assert!(state.monitoring.is_none());
+        assert!(state.entries.is_some());
     }
 }
