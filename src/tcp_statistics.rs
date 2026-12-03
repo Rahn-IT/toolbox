@@ -5,6 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A listed TCP peer is open until the OS reports a terminal socket state.
+pub fn is_open(state: &str) -> bool {
+    !matches!(state, "Listen" | "Closed" | "TimeWait" | "DeleteTcb")
+}
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]

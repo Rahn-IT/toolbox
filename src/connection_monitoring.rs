@@ -18,6 +18,7 @@ mod charts;
 mod connections;
 mod history;
 mod monitoring;
+mod targets;
 pub mod process;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
