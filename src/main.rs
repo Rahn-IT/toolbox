@@ -49,6 +49,7 @@ mod loading;
 pub mod mailbox_scanner;
 pub mod network_scanner;
 pub mod spelling_alphabet;
+pub mod tcp_statistics;
 #[cfg(windows)]
 mod windows_network;
 pub use network_scanner::device_scan;

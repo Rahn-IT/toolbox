@@ -1,0 +1,67 @@
+//! Per-connection OS diagnostics. Native calls are isolated in the platform backends.
+
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Key {
+    pub local: SocketAddr,
+    pub remote: SocketAddr,
+    pub identity: Identity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Identity {
+    Windows {
+        created: i64,
+        pid: u32,
+    },
+    Linux {
+        cookie: [u32; 2],
+        inode: u64,
+        interface: u32,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Connection {
+    pub local: SocketAddr,
+    pub remote: SocketAddr,
+    pub state: String,
+    pub pid: Option<u32>,
+    pub inode: u64,
+    pub key: Option<Key>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Sample {
+    pub at: Instant,
+    pub rtt: Option<Duration>,
+    pub retransmitted_segments: Option<u64>,
+    pub sent_acked: Option<u64>,
+    pub received: Option<u64>,
+    pub discontinuous: bool,
+}
+
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Error {
+    #[error("Administrator permissions required")]
+    PermissionDenied,
+    #[error("{0}")]
+    Unsupported(String),
+    #[error("Connection closed")]
+    Gone,
+    #[error("Connection replaced")]
+    Replaced,
+    #[error("Statistics query timed out")]
+    Timeout,
+    #[error("Invalid OS statistics response: {0}")]
+    Protocol(String),
+    #[error("{0}")]
+    System(String),
+}
+
