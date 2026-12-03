@@ -78,6 +78,15 @@ fn rejects_truncated_messages_attributes_and_wrong_sequences() {
     assert!(parse_row(&bytes[..60], family).is_err());
     message[6..8].copy_from_slice(&0x10u16.to_ne_bytes());
     assert!(parse_datagram(&message, 1, family, true).is_err());
+    let mut error = vec![0; HEADER + 4];
+    put32(&mut error, 0, (HEADER + 4) as u32);
+    error[4..6].copy_from_slice(&2u16.to_ne_bytes());
+    put32(&mut error, 8, 1);
+    put32(&mut error, HEADER, i32::MIN as u32);
+    assert!(matches!(
+        parse_datagram(&error, 1, family, false),
+        Err(Error::Protocol(_))
+    ));
 }
 
 #[test]

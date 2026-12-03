@@ -162,8 +162,9 @@ Round 1 — 2026-12-03: reviewer read actual monitoring, native-helper and chart
 
 - `cargo fmt --check`, `cargo check`, and `cargo build` passed.
 - Windows regression suite: 390 passed, 17 ignored; native live-listing test passed separately.
-- WSL Linux isolated backend/shared-worker harness: six passed, including real IPv4/IPv6 payload counters, cookie rejection and closed lifetimes.
+- WSL Linux isolated backend/shared-worker harness: nine passed, including real IPv4/IPv6 payload counters, cookie rejection, closed lifetimes, connection listing and PID attribution. Isolated Linux clippy passed.
 - All five monitoring screenshot states generated; active and missing-metric views visually reviewed. Numbered axes and viewport clipping verified.
 - `cargo clippy --all-targets` completes with existing project warnings; strict `-D warnings` fails on existing warnings. Changed code has only the established module `new` naming convention warning.
 - Elevated Windows EStats live tests were attempted and returned typed PermissionDenied in this shell. Actual Windows counter/lease restoration verification requires administrator execution: `cargo test tcp_statistics::windows::tests::live_ -- --ignored --nocapture`.
 - Dispatch-loop skill is absent; phases were implemented directly with isolated backend work and lifecycle/UI review. Review fixed shared EStats lease ownership, terminal-event resource retention, timestamp baselines, chart discontinuities, numeric axes and upstream chart viewport overflow.
+

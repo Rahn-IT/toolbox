@@ -294,10 +294,13 @@ fn parse_datagram(
                 }
             }
             3 => {
-                if let Some(code) = u32_at(payload, 0) {
-                    if code as i32 != 0 {
-                        return Err(netlink_error(code as i32)?);
-                    }
+                if !payload.is_empty() && payload.len() < 4 {
+                    return Err(protocol("Short Netlink completion"));
+                }
+                if let Some(code) = u32_at(payload, 0)
+                    && code as i32 != 0
+                {
+                    return Err(netlink_error(code as i32)?);
                 }
                 done = true;
             }
