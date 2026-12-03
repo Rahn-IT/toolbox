@@ -69,6 +69,7 @@ mod tests {
             remote: "127.0.0.1:443".parse().unwrap(),
             state: "Established".into(),
             pid: None,
+            key: None,
         };
         let entries = with_pids(
             vec![(entry.clone(), 42)],
@@ -104,6 +105,7 @@ mod tests {
             remote: "127.0.0.1:443".parse().unwrap(),
             state: "Established".into(),
             pid: None,
+            key: None,
         };
         let entries = with_pids(vec![(entry, 42)], &root);
         fs::remove_dir_all(&root).unwrap();

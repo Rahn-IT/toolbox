@@ -14,6 +14,8 @@ use linux as platform;
 #[cfg(windows)]
 use windows as platform;
 
+mod worker;
+pub use worker::{Event, watch};
 
 #[cfg(any(windows, target_os = "linux"))]
 pub fn connections() -> Result<Vec<Connection>, Error> {
@@ -77,4 +79,3 @@ pub enum Error {
     #[error("{0}")]
     System(String),
 }
-
