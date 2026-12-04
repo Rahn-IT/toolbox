@@ -15,7 +15,7 @@ use crate::{
     quick_install::QuickInstall,
     quick_tools::{
         adwcleaner, clear_default_extensions, restart_print_spooler, run_windows_command,
-        set_power_config, temp_files,
+        set_power_config, teamviewer_cleanup, temp_files,
     },
 };
 
@@ -178,6 +178,10 @@ const TOOLS: &[Tool] = &[
     Tool::new(set_power_config::TITLE, set_power_config::new).keywords(&["power plan", "powercfg"]),
     #[cfg(windows)]
     Tool::new(temp_files::TITLE, temp_files::new).keywords(&["temporary files", "disk cleanup"]),
+    #[cfg(windows)]
+    Tool::new(teamviewer_cleanup::TITLE, teamviewer_cleanup::new)
+        .keywords(&["teamviewer", "uninstall", "cleanup"])
+        .admin_only(),
 ];
 
 #[derive(Clone)]

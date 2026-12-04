@@ -29,43 +29,45 @@ pub fn new() -> crate::OpenedModule {
 }
 
 fn run() -> Result<String, String> {
-    let executable = super::system::executable("reg.exe")?;
-    let report = clear_with(|location| {
-        // Windows supplies reg.exe; no shell or additional runtime is needed.
-        Command::new(&executable)
-            .args(["delete", location, "/f", "/reg:64"])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .output()
-            .map_err(|error| error.to_string())
-            .and_then(|output| {
-                if output.status.success() {
-                    Ok("deleted")
-                } else if confirmed_absent(location, &mut |parent| {
-                    Command::new(&executable)
-                        .args(["query", parent, "/reg:64"])
-                        .creation_flags(0x08000000)
-                        .output()
-                        .map_err(|error| error.to_string())
-                        .map(|result| {
-                            result
-                                .status
-                                .success()
-                                .then(|| String::from_utf8_lossy(&result.stdout).into_owned())
-                        })
-                })
-                .unwrap_or(false)
-                {
-                    Ok("already clear")
-                } else {
-                    Err(details(&output))
-                }
-            })
-    });
+    let report = clear_with(delete_registry);
     if report.failed == 0 {
         Ok(report.text)
     } else {
         Err(report.text)
     }
+}
+
+pub(super) fn delete_registry(location: &str) -> Result<&'static str, String> {
+    let executable = super::system::executable("reg.exe")?;
+    // Windows supplies reg.exe; no shell or additional runtime is needed.
+    Command::new(&executable)
+        .args(["delete", location, "/f", "/reg:64"])
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .output()
+        .map_err(|error| error.to_string())
+        .and_then(|output| {
+            if output.status.success() {
+                Ok("deleted")
+            } else if confirmed_absent(location, &mut |parent| {
+                Command::new(&executable)
+                    .args(["query", parent, "/reg:64"])
+                    .creation_flags(0x08000000)
+                    .output()
+                    .map_err(|error| error.to_string())
+                    .map(|result| {
+                        result
+                            .status
+                            .success()
+                            .then(|| String::from_utf8_lossy(&result.stdout).into_owned())
+                    })
+            })
+            .unwrap_or(false)
+            {
+                Ok("already clear")
+            } else {
+                Err(details(&output))
+            }
+        })
 }
 
 struct Report {
@@ -98,7 +100,7 @@ fn clear_with(mut delete: impl FnMut(&str) -> Result<&'static str, String>) -> R
 
 // reg.exe uses the same exit code for missing keys and access errors. Confirm
 // absence through a readable ancestor rather than interpreting localized errors.
-fn confirmed_absent(
+pub(super) fn confirmed_absent(
     location: &str,
     query: &mut impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<bool, String> {
