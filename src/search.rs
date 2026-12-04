@@ -14,8 +14,8 @@ use crate::{
 use crate::{
     quick_install::QuickInstall,
     quick_tools::{
-        adwcleaner, clear_default_extensions, restart_print_spooler, run_windows_command,
-        set_power_config, teamviewer_cleanup, temp_files,
+        adwcleaner, clear_default_extensions, outlook_maximum_mail_size, restart_print_spooler,
+        run_windows_command, set_power_config, teamviewer_cleanup, temp_files,
     },
 };
 
@@ -182,6 +182,12 @@ const TOOLS: &[Tool] = &[
     Tool::new(teamviewer_cleanup::TITLE, teamviewer_cleanup::new)
         .keywords(&["teamviewer", "uninstall", "cleanup"])
         .admin_only(),
+    #[cfg(windows)]
+    Tool::new(
+        outlook_maximum_mail_size::State::TITLE,
+        outlook_maximum_mail_size::State::new,
+    )
+    .keywords(&["outlook", "attachment", "email", "size limit"]),
 ];
 
 #[derive(Clone)]

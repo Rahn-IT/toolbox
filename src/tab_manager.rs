@@ -49,6 +49,8 @@ pub enum TabMessage {
     QuickInstall(quick_install::Message),
     #[cfg(windows)]
     QuickTool(quick_tools::Message),
+    #[cfg(windows)]
+    OutlookMaximumMailSize(crate::quick_tools::outlook_maximum_mail_size::Message),
 }
 
 /// Owns the open modules and tracks the selected tab.
@@ -88,6 +90,10 @@ impl TabManager {
                     Module::QuickInstall(state) => state.close().map(TabMessage::QuickInstall),
                     #[cfg(windows)]
                     Module::QuickTool(state) => state.close().map(TabMessage::QuickTool),
+                    #[cfg(windows)]
+                    Module::OutlookMaximumMailSize(state) => {
+                        state.close().map(TabMessage::OutlookMaximumMailSize)
+                    }
                     _ => Action::Close,
                 };
                 self.apply_action(index, action)
@@ -369,6 +375,13 @@ impl TabManager {
             (Module::QuickTool(state), TabMessage::QuickTool(message)) => {
                 state.update(message).map(TabMessage::QuickTool)
             }
+            #[cfg(windows)]
+            (
+                Module::OutlookMaximumMailSize(state),
+                TabMessage::OutlookMaximumMailSize(message),
+            ) => state
+                .update(message)
+                .map(TabMessage::OutlookMaximumMailSize),
             _ => Action::None,
         };
         if self.window_close_tab == Some(index)
@@ -457,6 +470,8 @@ impl Module {
             Self::QuickInstall(state) if state.is_closing() => Some("Closing…"),
             #[cfg(windows)]
             Self::QuickTool(state) if state.is_closing() => Some("Closing…"),
+            #[cfg(windows)]
+            Self::OutlookMaximumMailSize(state) if state.is_closing() => Some("Closing…"),
             _ => None,
         }
     }
@@ -481,6 +496,10 @@ impl Module {
             Self::QuickInstall(_) => quick_install::QuickInstall::TITLE,
             #[cfg(windows)]
             Self::QuickTool(state) => state.title(),
+            #[cfg(windows)]
+            Self::OutlookMaximumMailSize(_) => {
+                crate::quick_tools::outlook_maximum_mail_size::State::TITLE
+            }
         }
     }
 
@@ -508,6 +527,10 @@ impl Module {
             Self::QuickInstall(state) => state.view().map(TabMessage::QuickInstall),
             #[cfg(windows)]
             Self::QuickTool(state) => state.view().map(TabMessage::QuickTool),
+            #[cfg(windows)]
+            Self::OutlookMaximumMailSize(state) => {
+                state.view().map(TabMessage::OutlookMaximumMailSize)
+            }
         }
     }
 }

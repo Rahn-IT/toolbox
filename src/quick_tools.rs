@@ -2,6 +2,7 @@
 
 pub mod adwcleaner;
 pub mod clear_default_extensions;
+pub mod outlook_maximum_mail_size;
 pub mod restart_print_spooler;
 pub mod run_windows_command;
 pub mod set_power_config;

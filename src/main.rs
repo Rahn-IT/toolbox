@@ -72,6 +72,8 @@ pub enum Module {
     QuickInstall(quick_install::QuickInstall),
     #[cfg(windows)]
     QuickTool(quick_tools::State),
+    #[cfg(windows)]
+    OutlookMaximumMailSize(quick_tools::outlook_maximum_mail_size::State),
     Encoder(encoder::Encoder),
     SpellingAlphabet(spelling_alphabet::State),
     AnalyseConnection(analyse_connection::State),
