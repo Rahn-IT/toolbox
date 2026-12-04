@@ -299,6 +299,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn typing_in_search_filters_targets_and_late_program_names_are_applied() {
+        let mut state = State::screenshot_fixture();
+        let mut ui = iced_test::simulator(state.view());
+        ui.point_at((100.0, 40.0));
+        ui.simulate([
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ]);
+        ui.typewrite("firefox");
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(!messages.is_empty());
+        for message in messages {
+            let _ = state.update(message);
+        }
+        assert_eq!(state.search, "firefox");
+        assert_eq!(state.groups.len(), 2);
+        let _ = state.update(Message::Search("toolbox".into()));
+        assert_eq!(state.groups.len(), 1);
+        assert_eq!(state.groups[0].members.len(), 2);
+        let _ = state.update(Message::Search("203.0.113.30:993".into()));
+        assert_eq!(state.groups.len(), 1);
+        state.names.clear();
+        let _ = state.update(Message::Search("firefox".into()));
+        assert!(state.groups.is_empty());
+        let _ = state.update(Message::NameLoaded(state.run, 2480, Some("Firefox".into())));
+        assert_eq!(state.groups.len(), 2);
+    }
+
+    #[test]
     fn refreshing_discards_names_and_rejects_late_results() {
         let mut state = State::screenshot_fixture();
         let previous = state.run;

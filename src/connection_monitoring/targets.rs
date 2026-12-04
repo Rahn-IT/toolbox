@@ -29,21 +29,6 @@ pub(super) fn groups(
     targets
         .into_iter()
         .filter_map(|(remote, mut members)| {
-            let matches = query.is_empty()
-                || members.iter().any(|entry| {
-                    entry.local.to_string().to_lowercase().contains(&query)
-                        || entry.remote.to_string().to_lowercase().contains(&query)
-                        || entry.pid.is_some_and(|pid| {
-                            pid.to_string().contains(&query)
-                                || names
-                                    .get(&pid)
-                                    .and_then(Option::as_ref)
-                                    .is_some_and(|name| name.to_lowercase().contains(&query))
-                        })
-                });
-            if !matches {
-                return None;
-            }
             members.sort();
             let programs = members
                 .iter()
@@ -59,6 +44,13 @@ pub(super) fn groups(
                 .into_iter()
                 .collect::<Vec<_>>()
                 .join(", ");
+            let matches = query.is_empty()
+                || remote.to_string().to_lowercase().contains(&query)
+                || members.len().to_string().contains(&query)
+                || programs.to_lowercase().contains(&query);
+            if !matches {
+                return None;
+            }
             Some(Group {
                 remote,
                 members,
@@ -100,15 +92,7 @@ mod tests {
             (20, Some("Firefox".into())),
             (30, None),
         ]);
-        for query in [
-            "",
-            " FIREFOX ",
-            "50001",
-            "192.0.2.2",
-            "30",
-            "203.0.113.1",
-            "443",
-        ] {
+        for query in ["", " FIREFOX ", "30", "203.0.113.1", "443"] {
             let groups = groups(&entries, &names, query);
             assert_eq!(groups.len(), 1, "query {query}");
             assert_eq!(groups[0].members.len(), 4, "query {query}");
@@ -116,6 +100,47 @@ mod tests {
             assert!(groups[0].members.iter().all(|member| member.key.is_none()));
         }
         assert!(groups(&entries, &names, "thunderbird").is_empty());
+        assert!(groups(&entries, &names, "50001").is_empty());
+        assert!(groups(&entries, &names, "192.0.2.2").is_empty());
+    }
+
+    #[test]
+    fn search_matches_visible_columns_not_hidden_local_addresses() {
+        let entries = [
+            entry("192.168.1.10:50001", "1.1.1.1:443", "Established", Some(10)),
+            entry(
+                "192.168.1.10:50002",
+                "192.168.2.20:993",
+                "Established",
+                Some(20),
+            ),
+        ];
+        let names = BTreeMap::from([(10, Some("Firefox".into())), (20, Some("Mail".into()))]);
+        let found = groups(&entries, &names, "192.168.");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].remote, "192.168.2.20:993".parse().unwrap());
+        assert_eq!(groups(&entries, &names, "FIREFOX").len(), 1);
+        assert_eq!(groups(&entries, &names, "993").len(), 1);
+
+        let mut entries: Vec<_> = (0..8)
+            .map(|offset| {
+                entry(
+                    &format!("192.168.1.10:{}", 50000 + offset),
+                    "10.0.0.1:25",
+                    "Established",
+                    None,
+                )
+            })
+            .collect();
+        entries.push(entry(
+            "192.168.1.10:50009",
+            "10.0.0.2:25",
+            "Established",
+            None,
+        ));
+        let found = groups(&entries, &BTreeMap::new(), "8");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].members.len(), 8);
     }
 
     #[test]
