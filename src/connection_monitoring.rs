@@ -16,6 +16,8 @@ use crate::{Module, OpenedModule, tab_manager::TabMessage};
 
 mod connections;
 mod monitoring;
+#[cfg(test)]
+mod preview;
 pub mod process;
 mod targets;
 
@@ -71,10 +73,11 @@ impl State {
     pub const TITLE: &'static str = "Connection monitoring";
 
     #[cfg(test)]
-    pub(crate) fn screenshot_monitoring_fixture() -> Self {
+    pub(crate) fn screenshot_monitoring_fixture(show_incident: bool) -> Self {
         Self {
             monitoring: Some(monitoring::State::screenshot_fixture(
                 "203.0.113.20:443".parse().unwrap(),
+                show_incident,
             )),
             ..Self::default()
         }
@@ -141,13 +144,16 @@ impl State {
             Message::Select(remote) if self.monitoring.is_none() => {
                 let state = monitoring::State::new(remote);
                 let id = state.id;
+                let probes = state
+                    .start_diagnostics()
+                    .map(move |message| Message::ConnectionUpdate(id, message));
                 let task = Task::sip(
                     monitoring::enumerate(state.cancel.clone()),
                     move |connections| Message::Enumerated(id, connections),
                     move |()| Message::EnumerationStopped(id),
                 );
                 self.monitoring = Some(state);
-                return task;
+                return Task::batch([task, probes]);
             }
             Message::Back => {
                 self.monitoring = None;
@@ -164,9 +170,11 @@ impl State {
                         .map(move |message| Message::ConnectionUpdate(id, message));
                 }
             }
-            Message::ConnectionUpdate(_, message) => {
+            Message::ConnectionUpdate(id, message) => {
                 if let Some(state) = self.monitoring.as_mut() {
-                    state.update(message);
+                    return state
+                        .update(message)
+                        .map(move |m| Message::ConnectionUpdate(id, m));
                 }
             }
             Message::Enumerated(_, Err(_)) | Message::EnumerationStopped(_) => {}
@@ -217,8 +225,11 @@ impl State {
         if let Some(state) = &self.monitoring {
             return container(
                 column![
-                    button("Back to connections").on_press(Message::Back),
-                    text(state.remote.to_string()).size(20),
+                    row![
+                        text(state.remote.to_string()).size(22).width(Length::Fill),
+                        button("Back to connections").on_press(Message::Back)
+                    ]
+                    .align_y(iced::Alignment::Center),
                     state.view(),
                 ]
                 .spacing(16),

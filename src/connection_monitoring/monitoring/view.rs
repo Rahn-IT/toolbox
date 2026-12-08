@@ -66,7 +66,7 @@ impl State {
                 .map(|(at, opened)| {
                     format!(
                         "{} +{:.1}s",
-                        if *opened { "Opened" } else { "Closed" },
+                        if *opened { "First seen" } else { "Last seen" },
                         origin.map_or(0.0, |origin| at
                             .saturating_duration_since(origin)
                             .as_secs_f64())
@@ -79,7 +79,7 @@ impl State {
                     column![
                         row![
                             text(key.local.to_string()).size(18),
-                            text(if monitor.active { "Open" } else { "Closed" })
+                            text(if monitor.active { "Open" } else { "Last seen" })
                                 .color(if monitor.active { RECEIVE } else { SEND }),
                         ]
                         .spacing(16),
@@ -125,14 +125,22 @@ impl State {
         if self.connections.is_empty() {
             cards = cards.push(text("Waiting for connections..."));
         }
-        column![
-            text(format!(
-                "{active} open / {} tracked",
-                self.connections.len()
-            )),
-            scrollable(cards).height(Length::Fill),
-        ]
-        .spacing(12)
+        scrollable(
+            column![
+                self.diagnostics
+                    .view()
+                    .map(move |action| Message::ConnectionUpdate(
+                        self.id,
+                        super::Message::Diagnostics(action)
+                    )),
+                text(format!(
+                    "{active} open / {} tracked",
+                    self.connections.len()
+                )),
+                cards,
+            ]
+            .spacing(12),
+        )
         .height(Length::Fill)
         .into()
     }

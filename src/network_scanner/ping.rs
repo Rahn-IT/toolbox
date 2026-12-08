@@ -6,7 +6,7 @@ use std::{path::PathBuf, time::Duration};
 use tokio::process::Command;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Reply(Option<String>),
     NoReply,
     TimedOut,
@@ -56,6 +56,16 @@ pub(super) fn find_program(name: &str) -> Option<PathBuf> {
 impl Runner {
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) async fn echo(&self, device: Option<&str>, target: IpAddr) -> Outcome {
+        self.echo_scoped(device, target, 0).await
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) async fn echo_scoped(
+        &self,
+        device: Option<&str>,
+        target: IpAddr,
+        scope: u32,
+    ) -> Outcome {
         let mut command = Command::new(&self.program);
         let family = if target.is_ipv4() { "-4" } else { "-6" };
         command.kill_on_drop(true).arg(family);
@@ -74,7 +84,14 @@ impl Runner {
         let _ = device;
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            command.env("LC_ALL", "C").arg(target.to_string()).output(),
+            command
+                .env("LC_ALL", "C")
+                .arg(if target.is_ipv6() && scope != 0 {
+                    format!("{target}%{scope}")
+                } else {
+                    target.to_string()
+                })
+                .output(),
         )
         .await;
         match result {
@@ -84,6 +101,15 @@ impl Runner {
         }
     }
 
+    #[cfg(not(any(windows, target_os = "linux")))]
+    pub(crate) async fn echo_scoped(
+        &self,
+        device: Option<&str>,
+        target: IpAddr,
+        _scope: u32,
+    ) -> Outcome {
+        self.echo(device, target).await
+    }
     #[cfg(not(any(windows, target_os = "linux")))]
     pub(crate) async fn echo(&self, _device: Option<&str>, _target: IpAddr) -> Outcome {
         Outcome::Failed("Echo requests are supported on Windows and Linux.".into())

@@ -1,0 +1,31 @@
+project: Toolbox
+description: Overnight TCP observations for one selected program
+repo: Rahn-IT/toolbox
+milestone: none
+tracking: local
+default_branch: master
+workspace:
+  - {name: toolbox, path: ".", role: Single Rust iced desktop executable}
+handoff: {dir: .claude/map/program-connection-monitor, prefix: SESSION_HANDOFF}
+checklist:
+  quick: ["cargo fmt --check", "cargo check --locked --offline"]
+  verify: ["cargo test --locked connection_monitoring", "cargo test --locked tcp_statistics", "cargo test --locked"]
+  lint: ["cargo clippy --locked --all-targets"]
+key_files:
+  - AGENTS.md
+  - Cargo.toml
+  - src/connection_monitoring.rs
+  - src/connection_monitoring/connections.rs
+  - src/connection_monitoring/connections/linux.rs
+  - src/connection_monitoring/process.rs
+  - src/connection_monitoring/monitoring.rs
+  - src/connection_monitoring/monitoring/view.rs
+  - src/tcp_statistics.rs
+  - src/tcp_statistics/windows.rs
+  - src/tcp_statistics/linux.rs
+  - src/tab_manager/tests/screenshots.rs
+workflow:
+  - Keep project tracking local.
+  - Run the phase 0 feasibility and layout gates before integrating new tracing APIs.
+  - Preserve per-connection sippers, UUID checks and cancellation guards.
+  - Commit completed phases only when authorized.

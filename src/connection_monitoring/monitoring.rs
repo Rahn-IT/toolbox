@@ -15,10 +15,14 @@ use uuid::Uuid;
 
 use crate::tcp_statistics::{self, Error, Sample};
 
+pub(super) mod diagnostics;
+mod host;
+mod probes;
 mod view;
 
 #[derive(Clone, Debug)]
 pub enum Message {
+    Diagnostics(diagnostics::Action),
     Sampled(Key, Uuid, Result<Sample, Error>),
     Stopped(Key, Uuid),
 }
@@ -28,6 +32,7 @@ pub(super) struct State {
     pub(super) remote: SocketAddr,
     pub(super) cancel: CancellationToken,
     _cancel_guard: DropGuard,
+    diagnostics: diagnostics::Diagnostics,
     connections: HashMap<Key, ConnectionMonitor>,
 }
 
@@ -40,10 +45,14 @@ pub(super) fn enumerate(
             if cancel.is_cancelled() {
                 return;
             }
-            let result = tokio::task::spawn_blocking(crate::tcp_statistics::connections)
-                .await
-                .map_err(|error| crate::tcp_statistics::Error::System(error.to_string()))
-                .and_then(|result| result);
+            let result = tokio::task::spawn_blocking(|| {
+                let mut connections = crate::tcp_statistics::connections()?;
+                probes::exclude_probes(&mut connections);
+                Ok(connections)
+            })
+            .await
+            .map_err(|error| crate::tcp_statistics::Error::System(error.to_string()))
+            .and_then(|result| result);
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return,
@@ -138,6 +147,7 @@ impl State {
         Self {
             id: Uuid::new_v4(),
             remote,
+            diagnostics: diagnostics::Diagnostics::new(remote, cancel.clone()),
             _cancel_guard: cancel.clone().drop_guard(),
             cancel,
             connections: HashMap::new(),
@@ -151,10 +161,9 @@ impl State {
         let mut tasks = Vec::new();
         let mut missing: HashSet<_> = self.connections.keys().copied().collect();
         let now = Instant::now();
-        for connection in connections
-            .into_iter()
-            .filter(|connection| connection.remote == self.remote)
-        {
+        for connection in connections.into_iter().filter(|connection| {
+            connection.remote == self.remote && tcp_statistics::is_open(&connection.state)
+        }) {
             let key = Key {
                 local: connection.local,
                 remote: connection.remote,
@@ -162,6 +171,8 @@ impl State {
             missing.remove(&key);
             let monitor = match self.connections.entry(key) {
                 Entry::Vacant(entry) => {
+                    self.diagnostics
+                        .record(host::Event::now("First seen", key.local.to_string()));
                     entry.insert(ConnectionMonitor::new(self.cancel.child_token()))
                 }
                 Entry::Occupied(entry) => {
@@ -174,6 +185,8 @@ impl State {
                     monitor._cancel_guard = monitor.cancel.clone().drop_guard();
                     monitor.previous = None;
                     monitor.set_active(true, now);
+                    self.diagnostics
+                        .record(host::Event::now("First seen", key.local.to_string()));
                     monitor
                 }
             };
@@ -184,34 +197,89 @@ impl State {
                 move |()| Message::Stopped(key, id),
             ));
         }
+        let mut lost = false;
         for key in missing {
-            if let Some(monitor) = self.connections.get_mut(&key) {
+            if let Some(monitor) = self.connections.get_mut(&key)
+                && monitor.active
+            {
                 monitor.set_active(false, now);
+                self.diagnostics
+                    .record(host::Event::now("Last seen", key.local.to_string()));
+                lost = true;
             }
+        }
+        if lost {
+            tasks.push(self.diagnostics.after_loss().map(Message::Diagnostics));
         }
         Task::batch(tasks)
     }
 
-    pub fn update(&mut self, message: Message) {
+    pub fn start_diagnostics(&self) -> Task<Message> {
+        self.diagnostics.start().map(Message::Diagnostics)
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         let (key, id) = match &message {
+            Message::Diagnostics(action) => {
+                return self
+                    .diagnostics
+                    .update(action.clone())
+                    .map(Message::Diagnostics);
+            }
             Message::Sampled(key, id, _) | Message::Stopped(key, id) => (key, id),
         };
         let Some(monitor) = self.connections.get_mut(key) else {
-            return;
+            return Task::none();
         };
         if monitor.id != *id || !monitor.active {
-            return;
+            return Task::none();
         }
         match message {
             Message::Sampled(_, _, Ok(sample)) => monitor.push_sample(sample),
             Message::Sampled(_, _, Err(_)) | Message::Stopped(..) => monitor.previous = None,
+            Message::Diagnostics(_) => unreachable!(),
         }
+        Task::none()
     }
 
     #[cfg(test)]
-    pub(super) fn screenshot_fixture(remote: SocketAddr) -> Self {
+    pub(super) fn screenshot_fixture(remote: SocketAddr, show_incident: bool) -> Self {
         let mut state = Self::new(remote);
+        let day = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            / 86_400;
+        let incident =
+            std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(day * 86_400 + 8_048);
+        for i in 0..13 {
+            let _ = state.diagnostics.update(diagnostics::Action::Ping(
+                incident + Duration::from_secs(5 * i) - Duration::from_secs(30),
+                if i == 6 {
+                    crate::network_scanner::ping::Outcome::TimedOut
+                } else {
+                    crate::network_scanner::ping::Outcome::Reply(Some(format!(
+                        "{} ms",
+                        [9, 8, 7, 9, 13, 35, 0, 20, 16, 10, 9, 8, 8][i as usize]
+                    )))
+                },
+            ));
+        }
+        state.diagnostics.record(host::Event {
+            at: incident,
+            source: "Last seen",
+            detail: "192.0.2.10:40001".into(),
+        });
+        let _ = state.diagnostics.update(diagnostics::Action::Connected(
+            incident + Duration::from_secs(1),
+            Some("Connected · 12 ms".into()),
+        ));
         let now = Instant::now();
+        if show_incident {
+            let _ = state
+                .diagnostics
+                .update(diagnostics::Action::Nearby(incident));
+        }
         for port in [40000, 40001] {
             let key = Key {
                 local: SocketAddr::from(([192, 0, 2, 10], port)),
@@ -436,7 +504,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![true, false, true]
         );
-        state.update(Message::Sampled(
+        let _ = state.update(Message::Sampled(
             key,
             original_id,
             Ok(Sample {
@@ -471,11 +539,11 @@ mod tests {
             received: Some(count * 200),
             discontinuous: false,
         };
-        state.update(Message::Sampled(key, Uuid::new_v4(), Ok(sample(0, 5))));
+        let _ = state.update(Message::Sampled(key, Uuid::new_v4(), Ok(sample(0, 5))));
         assert!(state.connections[&key].rtt_points.is_empty());
-        state.update(Message::Sampled(key, id, Ok(sample(0, 5))));
+        let _ = state.update(Message::Sampled(key, id, Ok(sample(0, 5))));
         assert!(state.connections[&key].traffic_points.is_empty());
-        state.update(Message::Sampled(key, id, Ok(sample(2500, 8))));
+        let _ = state.update(Message::Sampled(key, id, Ok(sample(2500, 8))));
         let monitor = &state.connections[&key];
         assert_eq!(
             monitor.rtt_points.back().map(|point| (point.x, point.y)),
@@ -495,9 +563,9 @@ mod tests {
                 .map(|(sent, received)| (sent.x, sent.y, received.x, received.y)),
             Some((2.5, 120.0, 2.5, 240.0))
         );
-        state.update(Message::Sampled(key, id, Err(Error::Timeout)));
-        state.update(Message::Sampled(key, id, Ok(sample(4500, 10))));
-        state.update(Message::Sampled(key, id, Ok(sample(5500, 1))));
+        let _ = state.update(Message::Sampled(key, id, Err(Error::Timeout)));
+        let _ = state.update(Message::Sampled(key, id, Ok(sample(4500, 10))));
+        let _ = state.update(Message::Sampled(key, id, Ok(sample(5500, 1))));
         assert_eq!(state.connections[&key].traffic_points.len(), 1);
         assert_eq!(state.connections[&key].retransmissions_points.len(), 1);
     }

@@ -88,19 +88,29 @@ fn generate_connection_monitoring_screenshot() -> Result<(), Box<dyn std::error:
         (
             "connection-monitoring-cards",
             Module::ConnectionMonitoring(
-                crate::connection_monitoring::State::screenshot_monitoring_fixture(),
+                crate::connection_monitoring::State::screenshot_monitoring_fixture(false),
             ),
             850.0,
         ),
     ])?;
-    render_screens_sized([(
-        "connection-monitoring-cards-minimum",
-        Module::ConnectionMonitoring(
-            crate::connection_monitoring::State::screenshot_monitoring_fixture(),
+    render_screens_sized([
+        (
+            "connection-monitoring-cards-minimum",
+            Module::ConnectionMonitoring(
+                crate::connection_monitoring::State::screenshot_monitoring_fixture(false),
+            ),
+            1150.0,
+            700.0,
         ),
-        1150.0,
-        700.0,
-    )])
+        (
+            "connection-monitoring-incident",
+            Module::ConnectionMonitoring(
+                crate::connection_monitoring::State::screenshot_monitoring_fixture(true),
+            ),
+            1150.,
+            700.,
+        ),
+    ])
 }
 #[test]
 #[ignore = "Generates isolated email discovery and domain approval screenshots"]
